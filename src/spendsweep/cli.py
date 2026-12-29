@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from functools import partial
+from importlib.resources import files
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -439,6 +440,8 @@ def serve(
     from spendsweep.web.app import create_app
 
     settings = _settings(config)
+    if not (files("spendsweep.web") / "static" / "app.js").is_file():
+        _stop("the dashboard is not built yet; run `make setup`", EXIT_USAGE)
     with _store():
         pass  # a database that cannot be used should stop us now, not on the first page
     web = create_app(

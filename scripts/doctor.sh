@@ -44,6 +44,7 @@ check make      0 4.0  make --version
 check curl      0 7.0  curl --version
 check uv        0 0.5  uv --version
 check python    0 3.13 uv python find --show-version 3.13
+check node      0 24.0 node --version
 check sqlite3   2 3.35 sqlite3 --version
 check jq        4 1.6  jq --version
 check docker    4 24.0 docker --version

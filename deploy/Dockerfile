@@ -3,6 +3,14 @@
 #   docker build -f deploy/Dockerfile -t spendsweep-mock:dev --target mock .
 ARG PYTHON=python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
+# The dashboard: React and TypeScript in, one file out. Node never reaches the final image.
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS dashboard
+WORKDIR /app/dashboard
+COPY dashboard/package.json dashboard/package-lock.json ./
+RUN npm ci --ignore-scripts --no-fund --no-audit
+COPY dashboard ./
+RUN npm run build
+
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # Installs the locked packages. uv itself never reaches the final image.
@@ -13,6 +21,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY src ./src
+COPY --from=dashboard /app/src/spendsweep/web/static/app.js ./src/spendsweep/web/static/
 RUN uv sync --locked --no-dev --no-editable
 
 # The same, plus moto. Only for the mock AWS.

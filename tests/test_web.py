@@ -1,6 +1,7 @@
 """The dashboard: who may ask, what it shows, and that it fixes only through the guards."""
 
 import re
+import subprocess
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
@@ -18,16 +19,12 @@ from spendsweep.engine import CheckRun, Scan, trend
 from spendsweep.rules import ALL_RULES
 from spendsweep.rules.base import Finding, Fix
 from spendsweep.store import SCHEMA, Store, StoreError, only_one_fixer
-from spendsweep.web.app import BUTTONS, STATUS, WHY, _chart, create_app
+from spendsweep.web.app import BUTTONS, PAGES, STATUS, WHY, _chart, create_app
 from tests.fakes import REGION
 from tests.test_fix import ACCOUNT, World
 
 HOME = "http://127.0.0.1:8787"
-
-
-def words(page: str) -> str:
-    """What a person reads, without the tags."""
-    return " ".join(re.sub(r"<[^>]+>", " ", page).split())
+ROOT = Path(__file__).parent.parent
 
 
 @dataclass
@@ -36,22 +33,32 @@ class Site:
     web: TestClient
     app: Any
 
+    def ask(self, path: str, **query: str) -> Any:
+        answer = self.web.get(f"/api/{path}", params=query)
+        assert answer.status_code == 200
+        return answer.json()
+
+    def problem(self, disk: str) -> Any:
+        return self.ask("problem", rule="EBS-001", region=REGION, id=disk)
+
+    def post(self, path: str, fields: dict[str, str] | None = None) -> Any:
+        token = {"X-Token": self.app.state.token}
+        return self.web.post(f"/api/{path}", json=fields or {}, headers=token)
+
     def form(self, scan: Scan, resource_id: str, **more: str) -> dict[str, str]:
         finding = next(f for f in scan.findings if f.resource_id == resource_id)
         return {
-            "token": self.app.state.token,
             "scan": scan.id,
             "rule": finding.rule_id,
             "id": resource_id,
             **more,
         }
 
-    def apply(self, form: dict[str, str]) -> str:
-        """Press the last button, wait for the fix, and read the page about it."""
-        answer = self.web.post("/fix/apply", data=form, follow_redirects=False)
-        assert (answer.status_code, answer.headers["location"]) == (303, "/fix/progress")
+    def apply(self, form: dict[str, str]) -> Any:
+        """Press the last button, wait for the fix, and ask how it went."""
+        assert self.post("fix/apply", form).status_code == 202
         self.app.state.desk.thread.join(60)
-        return self.web.get("/fix/progress").text
+        return self.ask("progress")
 
 
 class _Bench:
@@ -94,24 +101,30 @@ def site(tmp_path: Path) -> Iterator[Site]:
 # Who may ask
 
 
-@pytest.mark.parametrize("path", ["/fix/check", "/fix/apply", "/scan", "/problem", "/nothing"])
+@pytest.mark.parametrize("path", ["fix/check", "fix/apply", "scan"])
 @pytest.mark.parametrize("token", [None, "", "wrong", "é"])
 def test_post_without_the_token_is_refused(site: Site, path: str, token: str | None) -> None:
     disk = site.world.disk()
     form = site.form(site.world.scan("EBS-001"), disk, typed=disk)
-    del form["token"]
-    if token is not None:
-        form["token"] = token
-    status = site.web.post(path, data=form).status_code
-    assert status == 403 if path in ("/fix/check", "/fix/apply", "/scan") else status in (404, 405)
+    headers = {} if token is None else {b"X-Token": token.encode()}
+    answer = site.web.post(f"/api/{path}", json=form, headers=headers)
+    assert (answer.status_code, answer.json()["title"]) == (403, "Refused")
     assert site.app.state.desk.job is None
     assert site.world.changes == []
 
 
+def test_a_form_on_another_site_cannot_press_a_button(site: Site) -> None:
+    # A form can send fields, but no header of its own, so the token among them is not enough.
+    form = {"token": site.app.state.token, "X-Token": site.app.state.token}
+    assert site.web.post("/api/scan", data=form).status_code == 403
+    assert site.app.state.desk.job is None
+
+
 @pytest.mark.parametrize("host", ["evil.example", "127.0.0.1.evil.example", "192.168.1.5:8787", ""])
 def test_wrong_host_name_is_refused(site: Site, host: str) -> None:
-    assert site.web.get("/", headers={"Host": host}).status_code == 400
-    assert site.web.post("/fix/apply", headers={"Host": host}).status_code == 400
+    for path in ("/", "/api/overview"):
+        assert site.web.get(path, headers={"Host": host}).status_code == 400
+    assert site.web.post("/api/fix/apply", headers={"Host": host}).status_code == 400
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1:8787", "localhost:8787", "localhost"])
@@ -119,50 +132,77 @@ def test_own_host_names_work(site: Site, host: str) -> None:
     assert site.web.get("/", headers={"Host": host}).status_code == 200
 
 
-def test_no_scripts_and_nothing_from_other_sites(site: Site) -> None:
-    disk = site.world.disk()
-    scan = site.world.scan("EBS-001")
-    problem = f"/problem?rule=EBS-001&region={REGION}&id={disk}"
-    menu = ["/", "/problems", "/fixes", "/fix/progress", "/settings", "/about"]
-    pages = [site.web.get(path) for path in [*menu, problem]]
-    pages.append(site.web.post("/fix/check", data=site.form(scan, disk)))
-    for page in pages:
+def test_pages_load_only_our_own_script(site: Site) -> None:
+    for path in PAGES:
+        page = site.web.get(path)
         assert page.status_code == 200
-        assert "default-src 'none'" in page.headers["Content-Security-Policy"]
-        assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
-        assert "<script" not in page.text
+        policy = page.headers["Content-Security-Policy"]
+        assert "default-src 'none'; script-src 'self'; connect-src 'self'" in policy
+        assert "frame-ancestors 'none'" in policy
+        assert "unsafe" not in policy
+        assert re.findall(r"<script[^>]*>", page.text) == [
+            '<script type="module" src="/static/app.js">'
+        ]
         assert not re.search(r'(src|href)="(https?:)?//', page.text)
-        assert "style=" not in page.text  # the policy above would block it
-    assert site.web.get("/static/style.css").status_code == 200
+        assert f'content="{site.app.state.token}"' in page.text
+    assert site.web.get("/static/app.js").status_code == 200
+    assert site.web.get("/nothing").status_code == 404
     assert site.web.get("/docs").status_code == 404
     assert site.web.get("/openapi.json").status_code == 404
 
 
-def test_too_big_form(site: Site) -> None:
-    assert site.web.post("/fix/check", data={"token": "x" * 20_000}).status_code == 413
+def test_react_shows_every_address_that_the_server_answers() -> None:
+    routes = (ROOT / "dashboard" / "src" / "main.tsx").read_text(encoding="utf-8")
+    assert tuple(re.findall(r'^  "(/.*?)": \{ menu', routes, re.MULTILINE)) == PAGES
+
+
+def test_only_react_and_typescript() -> None:
+    kept = subprocess.run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard"],  # noqa: S607
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert "dashboard/src/main.tsx" in kept
+    assert [name for name in kept if re.search(r"\.(html?|s?css|m?jsx?)$", name)] == []
+
+
+def test_unreadable_requests(site: Site) -> None:
+    token = {"X-Token": site.app.state.token}
+    for body, status in (("x" * 20_000, 413), ("{", 400), ("[]", 400), ('{"id": 1}', 400)):
+        assert site.web.post("/api/fix/check", content=body, headers=token).status_code == status
 
 
 # What it shows
 
 
 def test_no_scan_yet(site: Site) -> None:
-    assert "No scan yet" in site.web.get("/").text
-    assert site.web.get("/problem").status_code == 404
+    assert site.ask("overview") == {"scan": None}
+    assert site.ask("fixes") == []
+    assert site.web.get("/api/problem").status_code == 404
 
 
-def test_home_shows_total_and_problems(site: Site) -> None:
+def test_overview_and_problem(site: Site) -> None:
     disk = site.world.disk()
     scan = site.world.scan("EBS-001")
-    text = site.web.get("/").text
-    assert "$0.73" in text
-    assert f"id={disk}" in text
-    assert "1 of 1 checks ran" in words(text)
-    assert ACCOUNT not in text
-    page = site.web.get("/problem", params={"rule": "EBS-001", "region": REGION, "id": disk}).text
-    assert disk in page
-    assert "Size in GB" in page
-    assert "Check this fix" in page
-    assert scan.id in page
+    answer = site.web.get("/api/overview")
+    assert ACCOUNT not in answer.text
+    data = answer.json()
+    assert (data["total"]["usd"], data["total"]["zero"]) == ("0.73", False)
+    assert (data["scan"]["checks"], data["scan"]["failed"]) == (1, [])
+    (row,) = data["problems"]
+    assert (row["id"], row["usd"], row["share"], row["can_fix"]) == (disk, "0.73", "100.0", True)
+    page = site.problem(disk)
+    assert (page["scan"], page["usd"], page["year"]) == (scan.id, "0.73", "8.76")
+    assert {"key": "size_gb", "label": "Size in GB", "value": "8"} in page["evidence"]
+
+
+def test_settings_hide_the_account(site: Site) -> None:
+    answer = site.web.get("/api/settings")
+    assert answer.json()["thresholds"] == site.world.settings.thresholds.model_dump()
+    assert ACCOUNT not in answer.text
+    assert "arn" not in answer.text
 
 
 def test_failed_and_unknown_never_look_clean(site: Site) -> None:
@@ -174,11 +214,11 @@ def test_failed_and_unknown_never_look_clean(site: Site) -> None:
     bad = replace(scan, id="bad", checks=checks, started_at=site.world.now())
     site.world.store.start_scan(bad.id, ACCOUNT, bad.started_at, {})
     site.world.store.finish_scan(bad, site.world.now())
-    text = site.web.get("/").text
-    assert "No waste found" not in text
-    assert "not every check ran" in text
-    assert "permission denied" in text
-    assert "no traffic data" in text
+    data = site.ask("overview")
+    assert data["scan"]["failed"] == [
+        {"rule": "EBS-001", "region": REGION, "error": "DescribeVolumes: permission denied"}
+    ]
+    assert [(u["id"], u["why"]) for u in data["unknown"]] == [("nat-1", "no traffic data")]
 
 
 def _save(site: Site, scan_id: str, *findings: Finding) -> None:
@@ -188,7 +228,7 @@ def _save(site: Site, scan_id: str, *findings: Finding) -> None:
     site.world.store.finish_scan(replace(scan, id=scan_id), now)
 
 
-def test_names_from_aws_are_escaped_and_missing_prices_are_not_zero(site: Site) -> None:
+def test_missing_prices_are_not_zero(site: Site) -> None:
     name = '<b>"x"&y</b>'
     finding = Finding(
         rule_id="NET-003",
@@ -199,16 +239,12 @@ def test_names_from_aws_are_escaped_and_missing_prices_are_not_zero(site: Site) 
         savings={name: None},
     )
     _save(site, "odd", finding)
-    home = site.web.get("/").text
-    assert "<b>" not in home
-    assert "unknown" in home
-    assert "1 with an unknown price" in home
-    page = site.web.get("/problem", params={"rule": "NET-003", "region": REGION, "id": name})
-    assert page.status_code == 200
-    assert "<b>" not in page.text
-    assert "Unknown price" in page.text
-    assert "Report only" in page.text
-    assert "Check this fix" not in page.text
+    data = site.ask("overview")
+    assert data["problems"][0]["usd"] is None
+    assert data["total"]["unpriced"] == 1
+    page = site.ask("problem", rule="NET-003", region=REGION, id=name)
+    assert (page["usd"], page["year"], page["can_fix"]) == (None, None, False)
+    assert (page["id"], page["billed"]) == (name, [{"unit": name, "usd": None}])
 
 
 def test_every_check_and_fix_has_its_words() -> None:
@@ -227,8 +263,8 @@ def test_chart_fits_every_point(site: Site) -> None:
         assert _chart(points) is None  # one point is no trend
         chart = _chart(points * 12)
         assert chart
-        assert chart.top >= Decimal(usd)
-        assert all(0 <= x <= 420 and 0 <= y <= 150 for x, y, _, _ in chart.points)
+        assert Decimal(chart.scale[0]) >= Decimal(usd)
+        assert all(0 <= p["x"] <= 420 and 0 <= p["y"] <= 150 for p in chart.points)
         assert len(chart.days) <= 5
 
 
@@ -260,34 +296,31 @@ def test_fix_button_shows_the_plan_then_asks_then_fixes(site: Site) -> None:
     scan = site.world.scan("EBS-001")
     form = site.form(scan, disk)
 
-    plan = site.web.post("/fix/check", data=form)
+    plan = site.post("fix/check", form)
     assert plan.status_code == 200
-    assert "Back up and delete the disk" in plan.text
-    assert "type the full ID" in plan.text
+    assert plan.json()["button"] == "Back up and delete the disk"
+    assert plan.json()["changes"]
+    assert plan.json()["undo"]
     assert site.world.changes == []
 
-    text = site.apply({**form, "typed": disk})
-    assert "Fixed and checked" in text
+    job = site.apply({**form, "typed": disk})
+    assert job["state"] == "done"
     assert site.world.changes == ["CreateSnapshot", "DeleteVolume"]
     assert not site.world.exists(disk)
-    action_id = site.app.state.desk.job.action_id
-    assert f"spendsweep undo {action_id} --apply" in text
 
-    assert "1 fixed since this scan" in site.web.get("/").text
-    assert "0% of the waste can be fixed" in words(site.web.get("/").text)
-    assert f"spendsweep undo {action_id} --apply" in site.web.get("/fixes").text
-    page = site.web.get("/problem", params={"rule": "EBS-001", "region": REGION, "id": disk}).text
-    assert action_id in page
-    assert "Check this fix" not in page
+    data = site.ask("overview")
+    assert (data["fixed"], data["fixable_share"]) == (1, "0")
+    (past,) = site.ask("fixes")
+    assert (past["action"], past["status"]) == (job["action_id"], "Fixed")
+    assert site.problem(disk)["fixed_by"] == job["action_id"]
 
 
 @pytest.mark.parametrize("typed", [None, "", "vol-wrong"])
 def test_wrong_typed_id_is_refused_with_its_reason(site: Site, typed: str | None) -> None:
     disk = site.world.disk()
     form = site.form(site.world.scan("EBS-001"), disk)
-    text = site.apply(form if typed is None else {**form, "typed": typed})
-    assert "Refused" in text
-    assert "The typed ID does not match" in text
+    job = site.apply(form if typed is None else {**form, "typed": typed})
+    assert (job["state"], job["result"]) == ("refused", "The typed ID does not match")
     assert site.world.changes == []
     with Store(Path(site.app.state.database)) as store:
         (action, _) = store._actions("1 = 1")[-1]
@@ -298,9 +331,9 @@ def test_guards_also_refuse_here(site: Site) -> None:
     disk = site.world.disk()
     form = site.form(site.world.scan("EBS-001"), disk, typed=disk)
     site.world.attach(disk)
-    answer = site.web.post("/fix/check", data=form)
+    answer = site.post("fix/check", form)
     assert (answer.status_code, "Nothing was changed" in answer.text) == (409, True)
-    assert "Refused" in site.apply(form)
+    assert site.apply(form)["state"] == "refused"
     assert site.world.changes == []
 
 
@@ -308,8 +341,8 @@ def test_page_of_an_older_scan_cannot_fix(site: Site) -> None:
     disk = site.world.disk()
     form = site.form(site.world.scan("EBS-001"), disk, typed=disk)
     site.world.scan("EBS-001")
-    assert "newer scan" in site.web.post("/fix/check", data=form).text
-    assert "newer scan" in site.apply(form)
+    assert "newer scan" in site.post("fix/check", form).json()["text"]
+    assert "newer scan" in site.apply(form)["result"]
     assert site.world.changes == []
 
 
@@ -324,10 +357,10 @@ def test_only_one_fix_at_a_time(site: Site) -> None:
 
     site.world.on_change = pause
     try:
-        assert site.web.post("/fix/apply", data=form, follow_redirects=False).status_code == 303
+        assert site.post("fix/apply", form).status_code == 202
         assert waiting.wait(60)
-        assert 'http-equiv="refresh"' in site.web.get("/fix/progress").text
-        assert site.web.post("/fix/apply", data=form).status_code == 409
+        assert site.ask("progress")["state"] == "running"
+        assert site.post("fix/apply", form).status_code == 409
         with (
             pytest.raises(StoreError, match="another fix is running"),
             only_one_fixer(site.app.state.database),
@@ -336,7 +369,7 @@ def test_only_one_fix_at_a_time(site: Site) -> None:
     finally:
         go_on.set()
     site.app.state.desk.thread.join(60)
-    assert "Fixed and checked" in site.web.get("/fix/progress").text
+    assert site.ask("progress")["state"] == "done"
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
@@ -348,13 +381,13 @@ def test_unexpected_error_is_not_shown_as_running(site: Site) -> None:
         raise RuntimeError("bug")
 
     site.world.on_change = broken
-    text = site.apply(form)
-    assert "Not finished" in text
-    assert "Something unexpected went wrong" in text
+    job = site.apply(form)
+    assert job["state"] == "failed"
+    assert "Something unexpected went wrong" in job["result"]
 
 
 def test_progress_without_a_fix(site: Site) -> None:
-    assert "Nothing is running" in site.web.get("/fix/progress").text
+    assert site.ask("progress") is None
 
 
 # The scan button
@@ -362,12 +395,11 @@ def test_progress_without_a_fix(site: Site) -> None:
 
 def test_scan_button_saves_a_new_scan_and_changes_nothing(site: Site) -> None:
     disk = site.world.disk()
-    form = {"token": site.app.state.token}
-    answer = site.web.post("/scan", data=form, follow_redirects=False)
-    assert (answer.status_code, answer.headers["location"]) == (303, "/fix/progress")
+    assert site.post("scan").status_code == 202
     site.app.state.desk.thread.join(60)
-    assert "Scan finished" in site.web.get("/fix/progress").text
-    assert disk in site.web.get("/problems").text
+    job = site.ask("progress")
+    assert (job["kind"], job["state"]) == ("scan", "done")
+    assert [row["id"] for row in site.ask("overview")["problems"]] == [disk]
     assert site.world.changes == []
 
 
@@ -376,8 +408,7 @@ def test_scan_button_says_why_it_failed(site: Site, monkeypatch: pytest.MonkeyPa
         raise SignInError("no keys")
 
     monkeypatch.setattr(site.world, "scan", no_keys)
-    site.web.post("/scan", data={"token": site.app.state.token})
+    site.post("scan")
     site.app.state.desk.thread.join(60)
-    page = site.web.get("/fix/progress").text
-    assert "Not finished" in page
-    assert "Could not sign in to AWS: no keys" in page
+    job = site.ask("progress")
+    assert (job["state"], job["result"]) == ("failed", "Could not sign in to AWS: no keys")

@@ -3,7 +3,7 @@ name = "spendsweep"
 version = "0.1.0"
 description = "Finds AWS resources that cost money and do nothing, prices them, and fixes them only after approval."
 requires-python = "==3.13.*"
-dependencies = ["boto3[crt]", "fastapi", "jinja2", "pydantic", "typer", "uvicorn"]
+dependencies = ["boto3[crt]", "fastapi", "pydantic", "typer", "uvicorn"]
 
 [project.scripts]
 spendsweep = "spendsweep.cli:app"
@@ -14,6 +14,9 @@ dev = ["httpx2", "hypothesis", "moto[ec2,server]", "mypy", "pytest", "ruff", "sh
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build]
+artifacts = ["src/spendsweep/web/static/app.js"]  # built, so Git ignores it, but it must ship
 
 [tool.uv]
 link-mode = "copy"  # the uv cache is on another drive, so hard links cannot work

@@ -25,3 +25,7 @@ dist/
 *.tfstate.*
 *.tfplan
 .lab/
+
+# The dashboard, built by `make setup` from the React code in dashboard/
+node_modules/
+src/spendsweep/web/static/app.js

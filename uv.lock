@@ -1274,7 +1274,6 @@ source = { editable = "." }
 dependencies = [
     { name = "boto3", extra = ["crt"] },
     { name = "fastapi" },
-    { name = "jinja2" },
     { name = "pydantic" },
     { name = "typer" },
     { name = "uvicorn" },
@@ -1295,7 +1294,6 @@ dev = [
 requires-dist = [
     { name = "boto3", extras = ["crt"] },
     { name = "fastapi" },
-    { name = "jinja2" },
     { name = "pydantic" },
     { name = "typer" },
     { name = "uvicorn" },

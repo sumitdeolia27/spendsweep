@@ -24,6 +24,8 @@ help:
 
 setup:
 	uv sync --locked
+	@node --version >/dev/null || { echo "Run 'bash scripts/install-node.sh' first."; exit 1; }
+	cd dashboard && npm ci --ignore-scripts --no-fund --no-audit && npm run build
 
 check:
 	@test -d .venv || { echo "Run 'make setup' first."; exit 1; }
@@ -32,6 +34,7 @@ check:
 	$(RUN) mypy
 	$(RUN) pytest -q
 	$(RUN) shellcheck scripts/*.sh
+	cd dashboard && npm run check
 
 demo:
 	@bash scripts/mock.sh demo

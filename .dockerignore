@@ -3,6 +3,8 @@
 !pyproject.toml
 !uv.lock
 !src
+!dashboard
 !scripts/seed_mock.py
 !scripts/without.py
 **/__pycache__
+**/node_modules

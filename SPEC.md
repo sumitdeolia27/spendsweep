@@ -479,7 +479,8 @@ spendsweep/
 │   ├── report.py       table and JSON
 │   ├── notify.py       Slack and email
 │   ├── fix/            guard.py, actions.py, undo.py: the only code that changes AWS
-│   └── web/            dashboard
+│   └── web/            the dashboard's API
+├── dashboard/          its pages, in React and TypeScript
 ├── tests/
 ├── scripts/            doctor.sh, lab.sh, seed_mock.py, without.py
 ├── deploy/             Dockerfile, k8s/
@@ -488,7 +489,7 @@ spendsweep/
 └── .github/workflows/
 ```
 
-**Tools:** Python 3.13 with uv · boto3 with the `crt` extra · Pydantic · Typer · SQLite from the standard library · FastAPI and Jinja2 for the dashboard · pytest, moto, Hypothesis · Ruff and mypy (strict) · Docker · kind and kubectl · Terraform · GitHub Actions. Pin versions in lock files. Add another dependency only with a reason in `docs/decisions/`.
+**Tools:** Python 3.13 with uv · boto3 with the `crt` extra · Pydantic · Typer · SQLite from the standard library · FastAPI for the dashboard's API, React and TypeScript for its pages · pytest, moto, Hypothesis · Ruff and mypy (strict) · Docker · kind and kubectl · Terraform · GitHub Actions. Pin versions in lock files. Add another dependency only with a reason in `docs/decisions/`.
 
 ---
 
@@ -649,7 +650,7 @@ A NAT gateway and a load balancer are behind `enable_costly = false`. They add a
 
 **Build:** `spendsweep serve`: total, trend over comparable scans, the problem list, one page per problem with its evidence, and a Fix button that shows the dry run first and then asks for the resource ID. It calls the same guard code as the command line.
 
-A page that can delete cloud resources needs its own protection: listen on 127.0.0.1 only, accept only `127.0.0.1` and `localhost` as the Host header, require a CSRF token on every POST, and use no third-party scripts.
+A page that can delete cloud resources needs its own protection: listen on 127.0.0.1 only, accept only `127.0.0.1` and `localhost` as the Host header, require a CSRF token on every POST, and load no scripts from other sites. The pages are React and TypeScript, bundled into one local file. The repository holds no HTML, CSS or JavaScript files.
 
 **Done when:** a POST without a token gets 403, a wrong Host header gets 400, a wrong typed ID is refused with its reason, and the page works at phone width.
 

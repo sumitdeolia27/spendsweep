@@ -8,7 +8,8 @@ approve. [SPEC.md](SPEC.md) describes everything in detail.
 It costs nothing and never touches real AWS.
 
 ```bash
-make setup    # once: install the locked packages
+bash scripts/install-node.sh   # once, if you have no Node: it builds the dashboard
+make setup    # once: install the locked packages and build the dashboard
 make demo     # plant waste in a mock AWS and scan it
 make dashboard   # the same in the browser, at http://127.0.0.1:8787
 ```

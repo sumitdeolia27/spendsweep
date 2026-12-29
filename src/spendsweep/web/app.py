@@ -1,20 +1,22 @@
-"""The pages. Every POST needs the token, and only this computer's own names are answered."""
+"""What the dashboard asks and does. The pages themselves are React, in the folder dashboard/.
 
+Every POST needs the token, and only this computer's own names are answered.
+"""
+
+import json
 import re
 import secrets
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import parse_qsl
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from jinja2 import Environment, PackageLoader, StrictUndefined
 from starlette.exceptions import HTTPException as AnyHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -26,7 +28,7 @@ from spendsweep.fix.actions import UnfinishedError
 from spendsweep.fix.bench import Bench
 from spendsweep.fix.guard import RefusedError, UnclearError, choose_finding
 from spendsweep.inventory import InventoryError
-from spendsweep.report import FIX_LABELS, amount, money, short_id
+from spendsweep.report import money, short_id
 from spendsweep.rules.base import Finding, Fix
 from spendsweep.store import Store, StoreError, only_one_fixer
 from spendsweep.web.desk import Desk, Job
@@ -34,7 +36,7 @@ from spendsweep.web.desk import Desk, Job
 type OpenBench = Callable[[Store, Callable[[str], None]], Bench]
 type RunScan = Callable[[Store], Scan]
 
-MAX_FORM_BYTES = 10_000
+MAX_BODY_BYTES = 10_000
 TREND_SCANS = 12
 SHOWN_ACTIONS = 100
 
@@ -80,13 +82,28 @@ LABELS = {
     "throughput": "MiB/s",
 }
 HEADERS = {
-    # No scripts, pictures and styles only from here, and no other site may show us in a frame.
-    "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; "
-    "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    # Our own script and pictures only, and no other site may show us in a frame.
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; "
+    "img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "Cross-Origin-Resource-Policy": "same-origin",
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
 }
+# The addresses that React shows a page for
+PAGES = ("/", "/problems", "/problem", "/fixes", "/fix/progress", "/settings", "/about")
+# The only page that Python sends. React draws everything inside it.
+SHELL = """<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="{token}">
+<title>SpendSweep</title>
+<link rel="icon" href="/static/mark.svg">
+<div id="root"></div>
+<script type="module" src="/static/app.js"></script>
+</html>
+"""
 # What a fix can answer with, apart from success
 EXPECTED = (
     RefusedError,
@@ -141,9 +158,9 @@ def _share(usd: Decimal | None, most: Decimal) -> str:
 class Chart:
     """The trend line, in the units of its drawing."""
 
-    points: list[tuple[float, float, datetime, Total]]
-    top: Decimal
-    days: list[tuple[float, str]]
+    points: list[dict[str, Any]]  # x, y, when, usd
+    scale: list[str]  # the amounts at the top, in the middle and at the bottom
+    days: list[dict[str, Any]]  # x, day
 
 
 WIDTH, HEIGHT = 420, 150  # the drawing area of the chart
@@ -159,16 +176,44 @@ def _chart(points: list[tuple[datetime, Total]]) -> Chart | None:
     top = next(size * n for n in (1, 2, 4, 6, 8, 10, 20) if size * n >= peak)
     step = WIDTH / (len(points) - 1)
     drawn = [
-        (round(i * step, 1), round(HEIGHT * float(1 - total.usd / top), 1), at, total)
+        {
+            "x": round(i * step, 1),
+            "y": round(HEIGHT * float(1 - total.usd / top), 1),
+            "when": _when(at),
+            "usd": money(total.usd),
+        }
         for i, (at, total) in enumerate(points)
     ]
     one_day = len({at.astimezone().date() for at, _ in points}) == 1
     every = (len(drawn) + 4) // 5
     days = [
-        (x, f"{at.astimezone():{'%H:%M' if one_day else '%d %b'}}")
-        for x, _, at, _ in drawn[::-1][::every]
+        {"x": place["x"], "day": f"{at.astimezone():{'%H:%M' if one_day else '%d %b'}}"}
+        for place, (at, _) in list(zip(drawn, points, strict=True))[::-1][::every]
     ]
-    return Chart(drawn, top, days)
+    return Chart(drawn, [f"{usd.normalize():f}" for usd in (top, top / 2, Decimal(0))], days)
+
+
+def _amount(usd: Decimal | None) -> str | None:
+    """Money goes to the browser as finished text, so it never becomes a float there."""
+    return None if usd is None else money(usd)
+
+
+def _failed(scan: Scan) -> list[dict[str, Any]]:
+    return [{"rule": c.rule_id, "region": c.region, "error": c.error} for c in scan.failed]
+
+
+def _finding(finding: Finding) -> dict[str, Any]:
+    """What the list and the page of one problem both show."""
+    return {
+        "rule": finding.rule_id,
+        "region": finding.region,
+        "id": finding.resource_id,
+        "title": finding.title,
+        "usd": _amount(finding.monthly_usd),
+        "up_to": finding.basis == "upper_bound",
+        "confidence": finding.confidence,
+        "can_fix": finding.fix is not None,
+    }
 
 
 def _plan(lines: list[str]) -> tuple[list[str], list[str]]:
@@ -183,30 +228,30 @@ def create_app(
 ) -> FastAPI:
     token = secrets.token_urlsafe(32)  # new at every start
     desk = Desk()
-    pages = Environment(
-        loader=PackageLoader("spendsweep.web"), autoescape=True, undefined=StrictUndefined
-    )
-    pages.filters.update(
-        money=money, amount=amount, short=short_id, when=_when, label=_label, value=_value
-    )
-    pages.globals.update(token=token, fix_labels=FIX_LABELS, version=__version__)
+    shell = SHELL.format(token=token)
 
     async def posted(request: Request) -> Mapping[str, str]:
-        """The form of a POST. Every POST passes here first, and without the token no further."""
+        """The JSON of a POST. Every POST passes here first, and without the token no further."""
         if request.method != "POST":
             return {}
+        sent = request.headers.get("X-Token", "")
+        if not secrets.compare_digest(sent.encode(), token.encode()):
+            raise HTTPException(
+                403,
+                "This did not come from this dashboard, or the dashboard was started again since. "
+                "Nothing was changed. Reload the page and try again.",
+            )
         body = b""
         async for part in request.stream():
             body += part
-            if len(body) > MAX_FORM_BYTES:
-                raise HTTPException(413, "The form is too big.")
-        fields = dict(parse_qsl(body.decode("utf-8", "replace")))
-        if not secrets.compare_digest(fields.get("token", "").encode(), token.encode()):
-            raise HTTPException(
-                403,
-                "This form did not come from this dashboard, or the dashboard was started again "
-                "since. Nothing was changed. Open the problem again.",
-            )
+            if len(body) > MAX_BODY_BYTES:
+                raise HTTPException(413, "The request is too big.")
+        try:
+            fields = json.loads(body or b"{}")
+        except ValueError:
+            fields = None
+        if not isinstance(fields, dict) or not all(isinstance(v, str) for v in fields.values()):
+            raise HTTPException(400, "The request is not readable.")
         return fields
 
     # No /docs: that page loads scripts from another site.
@@ -229,16 +274,21 @@ def create_app(
         TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"], www_redirect=False
     )
 
-    def page(name: str, status: int = 200, **values: Any) -> HTMLResponse:
-        return HTMLResponse(pages.get_template(name).render(**values), status)
-
-    def message(title: str, text: str, status: int) -> HTMLResponse:
-        return page("message.html", status, title=title, text=text)
+    def message(title: str, text: str, status: int) -> JSONResponse:
+        return JSONResponse({"title": title, "text": text}, status)
 
     @app.exception_handler(AnyHTTPException)
-    async def show_error(_request: Request, error: AnyHTTPException) -> HTMLResponse:
+    async def show_error(request: Request, error: AnyHTTPException) -> Response:
+        if request.method == "GET" and not request.url.path.startswith(("/api/", "/static/")):
+            return HTMLResponse(shell, error.status_code)  # React says that there is no such page
         titles = {403: "Refused", 404: "Not found"}
         return message(titles.get(error.status_code, "Error"), error.detail, error.status_code)
+
+    def show_page() -> HTMLResponse:
+        return HTMLResponse(shell)
+
+    for path in PAGES:
+        app.get(path)(show_page)
 
     def wanted(scan: Scan | None, asked: Mapping[str, str]) -> tuple[Scan, Finding]:
         """The problem that the person looked at, and only if it is from the newest scan."""
@@ -246,66 +296,92 @@ def create_app(
             raise UnclearError("a newer scan was saved since; open the problem again")
         return scan, choose_finding(scan, asked.get("id", ""), asked.get("rule", ""))
 
-    def overview(name: str) -> HTMLResponse:
-        """The last scan: in short on the home page, in full on the page of all problems."""
+    @app.get("/api/overview")
+    def overview() -> dict[str, Any]:
+        """The last scan, for the home page and the page of all problems."""
         with Store(database) as store:
             scan = store.load_scan()
             if scan is None:
-                return page("empty.html", active="home")
+                return {"scan": None}
             points = trend(store.last_scans(scan.account_id, TREND_SCANS))
             first_seen = store.first_seen(scan.account_id)
             fixed = store.fixed_since(scan)
+        total = scan.total
         # What the fix buttons can still save. It uses the same sum as the total, so nothing
         # is counted twice.
         fixable = add_up(f for f in scan.findings if f.fix and problem_key(f) not in fixed)
         most = max((f.monthly_usd or Decimal(0) for f in scan.findings), default=Decimal(0))
-        return page(
-            name,
-            scan=scan,
-            total=scan.total,
-            fixable=fixable,
-            fixable_share=_share(fixable.usd, scan.total.usd),
-            chart=_chart(points),
-            rows=[
+        chart = _chart(points)
+        return {
+            "scan": {
+                "account": scan.account_id[-4:],
+                "when": _when(scan.started_at),
+                "regions": scan.regions,
+                "lab": scan.lab,
+                "price_source": scan.price_source,
+                "notes": scan.notes,
+                "checks": len(scan.checks),
+                "failed": _failed(scan),
+            },
+            "total": {
+                "usd": money(total.usd),
+                "year": money(total.usd * 12),
+                "zero": not total.usd,
+                "up_to": total.upper_bound,
+                "unpriced": total.unpriced,
+            },
+            "fixable_share": _share(fixable.usd, total.usd),
+            "fixed": len(fixed),
+            "chart": asdict(chart) if chart else None,
+            "problems": [
                 {
-                    "finding": f,
+                    **_finding(f),
+                    "short": short_id(f.resource_id),
                     "share": _share(f.monthly_usd, most),
-                    "first_seen": first_seen.get(problem_key(f)),
+                    "first_seen": _when(seen) if (seen := first_seen.get(problem_key(f))) else None,
                     "fixed": problem_key(f) in fixed,
                 }
                 for f in scan.findings
             ],
-            fixed=len(fixed),
-            overlap=sum((f.monthly_usd or 0 for f in scan.findings if f.confidence != "low"), 0)
-            != scan.total.usd,
-            unknown=[(c, name, why) for c in scan.checks for name, why in c.unknown.items()],
-        )
+            "overlap": sum((f.monthly_usd or 0 for f in scan.findings if f.confidence != "low"), 0)
+            != total.usd,
+            "unknown": [
+                {"id": name, "short": short_id(name), "rule": c.rule_id, "why": why}
+                for c in scan.checks
+                for name, why in c.unknown.items()
+            ],
+        }
 
-    @app.get("/")
-    def home() -> HTMLResponse:
-        return overview("home.html")
-
-    @app.get("/problems")
-    def problems() -> HTMLResponse:
-        return overview("problems.html")
-
-    @app.get("/fixes")
-    def fixes() -> HTMLResponse:
+    @app.get("/api/fixes")
+    def fixes() -> list[dict[str, Any]]:
         with Store(database) as store:
             scan = store.load_scan()
             actions = store.last_actions(scan.account_id, SHOWN_ACTIONS) if scan else []
-        rows = [(action, BUTTONS[Fix(action.fix)], STATUS[action.status]) for action in actions]
-        return page("fixes.html", rows=rows)
+        return [
+            {
+                "action": action.id,
+                "name": BUTTONS[Fix(action.fix)],
+                "status": STATUS[action.status],
+                "id": action.resource_id,
+                "region": action.region,
+                "when": _when(action.created_at),
+                "reason": action.reason,
+            }
+            for action in actions
+        ]
 
-    @app.get("/settings")
-    def show_settings() -> HTMLResponse:
-        return page("settings.html", settings=settings)
+    @app.get("/api/settings")
+    def show_settings() -> dict[str, Any]:
+        """Without the account numbers and roles, which nobody needs to see here."""
+        return {
+            "thresholds": settings.thresholds.model_dump(mode="json"),
+            "fix": settings.fix.model_dump(mode="json"),
+            "regions": settings.regions,
+            "lab": settings.lab,
+            "version": __version__,
+        }
 
-    @app.get("/about")
-    def about() -> HTMLResponse:
-        return page("about.html")
-
-    @app.post("/scan")
+    @app.post("/api/scan")
     def scan_again() -> Response:
         """Only reads from AWS, like `spendsweep scan`."""
 
@@ -321,10 +397,10 @@ def create_app(
 
         if not desk.start(Job(title="Scan", kind="scan"), work):
             return message("Not possible", "A fix or a scan is still running.", 409)
-        return RedirectResponse("/fix/progress", 303)
+        return JSONResponse({}, 202)
 
-    @app.get("/problem")
-    def problem(rule: str = "", region: str = "", id: str = "") -> HTMLResponse:
+    @app.get("/api/problem")
+    def problem(rule: str = "", region: str = "", id: str = "") -> dict[str, Any]:
         with Store(database) as store:
             scan = store.load_scan()
             found = (
@@ -332,17 +408,27 @@ def create_app(
             )
             if scan is None or not found:
                 raise HTTPException(404, "This problem is not in the last scan.")
-            return page(
-                "problem.html",
-                scan=scan,
-                finding=found[0],
-                why=WHY[found[0].rule_id],
-                first_seen=store.first_seen(scan.account_id).get(problem_key(found[0])),
-                fixed=store.fixed_since(scan).get(problem_key(found[0])),
-            )
+            finding = found[0]
+            seen = store.first_seen(scan.account_id).get(problem_key(finding))
+            fixed = store.fixed_since(scan).get(problem_key(finding))
+        usd = finding.monthly_usd
+        return {
+            **_finding(finding),
+            "scan": scan.id,
+            "why": WHY[finding.rule_id],
+            "year": _amount(None if usd is None else usd * 12),
+            "first_seen": _when(seen) if seen else None,
+            "evidence": [
+                {"key": key, "label": _label(key), "value": _value(value)}
+                for facts in (finding.measurements, finding.facts)
+                for key, value in facts.items()
+            ],
+            "billed": [{"unit": u, "usd": _amount(part)} for u, part in finding.savings.items()],
+            "fixed_by": fixed.id if fixed else None,
+        }
 
-    @app.post("/fix/check")
-    def check(asked: Annotated[Mapping[str, str], Depends(posted)]) -> HTMLResponse:
+    @app.post("/api/fix/check")
+    def check(asked: Annotated[Mapping[str, str], Depends(posted)]) -> Response:
         """The dry run: every guard, no change."""
         lines: list[str] = []
         try:
@@ -354,16 +440,9 @@ def create_app(
             return message("Not possible", f"{_explain(error)}. Nothing was changed.", 409)
         assert finding.fix is not None  # noqa: S101 - guard 1 made sure
         changes, undo = _plan(lines)
-        return page(
-            "plan.html",
-            scan=scan,
-            finding=finding,
-            changes=changes,
-            undo=undo,
-            button=BUTTONS[finding.fix],
-        )
+        return JSONResponse({"button": BUTTONS[finding.fix], "changes": changes, "undo": undo})
 
-    @app.post("/fix/apply")
+    @app.post("/api/fix/apply")
     def apply(asked: Annotated[Mapping[str, str], Depends(posted)]) -> Response:
         """The same guards again, then the change. The typed ID is one of the guards."""
 
@@ -388,10 +467,10 @@ def create_app(
 
         if not desk.start(Job(title="Fix", resource_id=asked.get("id", "")), work):
             return message("Not possible", "A fix or a scan is still running.", 409)
-        return RedirectResponse("/fix/progress", 303)
+        return JSONResponse({}, 202)
 
-    @app.get("/fix/progress")
-    def progress() -> Response:
-        return page("progress.html", job=desk.job)
+    @app.get("/api/progress")
+    def progress() -> dict[str, Any] | None:
+        return asdict(desk.job) if desk.job else None
 
     return app
