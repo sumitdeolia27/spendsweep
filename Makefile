@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup check demo dashboard mock-up mock-down image image-test image-scan manifests kind-up kind-demo kind-test kind-down lab-up lab-status lab-report lab-down
+.PHONY: help setup check demo dashboard mock-up mock-down image image-test image-scan manifests kind-up kind-demo kind-test kind-down lab-up lab-status lab-report lab-down nightly-on nightly-email nightly-off
 
 # --no-sync: use what `make setup` installed, so `check` never needs the network.
 RUN := uv run --no-sync
@@ -21,6 +21,9 @@ help:
 	@echo "make lab-status  list what the lab still has in AWS"
 	@echo "make lab-report  scan the lab and write docs/accuracy.md"
 	@echo "make lab-down    delete the lab and prove that nothing is left"
+	@echo "make nightly-on  REAL AWS, free: let the nightly scan on GitHub read your account"
+	@echo "make nightly-email   choose the Gmail address for the nightly message"
+	@echo "make nightly-off stop trusting GitHub"
 
 setup:
 	uv sync --locked
@@ -62,3 +65,6 @@ kind-up kind-demo kind-test kind-down:
 
 lab-up lab-status lab-report lab-down:
 	@bash scripts/lab.sh $(@:lab-%=%)
+
+nightly-on nightly-email nightly-off:
+	@bash scripts/nightly.sh $(@:nightly-%=%)

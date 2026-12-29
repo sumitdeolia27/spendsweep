@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import replace
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -49,6 +50,61 @@ def amount(finding: Finding) -> str:
     return prefix + money(finding.monthly_usd)
 
 
+def without_ids(text: str) -> str:
+    """For text from AWS that others can read: no ARNs, account numbers or resource IDs."""
+    return re.sub(r"arn:\S+|\b\d{12}\b|\b[a-z]+-[0-9a-f]{8,}\b", "(hidden)", text)
+
+
+def redact(scan: Scan) -> Scan:
+    """The same scan without account and resource IDs. Totals and counts stay the same."""
+    labels: dict[str, str] = {}
+
+    def label(resource: str) -> str:
+        return labels.setdefault(resource, f"hidden-{len(labels) + 1}")
+
+    findings = [
+        f.model_copy(
+            update={
+                "resource_id": label(f.resource_id),
+                # Both can hold addresses, ARNs and the IDs of other resources.
+                "facts": {},
+                "measurements": {},
+                "savings": {label(unit): usd for unit, usd in f.savings.items()},
+            }
+        )
+        for f in scan.findings
+    ]
+    return replace(
+        scan,
+        account_id="",
+        findings=findings,
+        checks=[
+            replace(
+                c,
+                unknown={label(resource): why for resource, why in c.unknown.items()},
+                error=None if c.error is None else without_ids(c.error),
+            )
+            for c in scan.checks
+        ],
+        notes=[without_ids(note) for note in scan.notes],
+        first_seen={
+            (rule, region, label(resource)): seen
+            for (rule, region, resource), seen in scan.first_seen.items()
+        },
+    )
+
+
+def summary(scan: Scan) -> str:
+    total = scan.total
+    count = len(scan.findings)
+    ran = len(scan.checks) - len(scan.failed)
+    return (
+        f"{count} problem{'' if count == 1 else 's'}, "
+        f"{'up to ' if total.upper_bound else ''}${money(total.usd)} a month. "
+        f"{ran} of {len(scan.checks)} checks ran."
+    )
+
+
 def as_table(scan: Scan) -> str:
     when = f"{scan.started_at.astimezone():%d %b %Y %H:%M}"
     lines = [
@@ -70,16 +126,9 @@ def as_table(scan: Scan) -> str:
         )
         lines.append("")
 
-    total = scan.total
-    count = len(scan.findings)
-    ran = len(scan.checks) - len(scan.failed)
-    lines.append(
-        f"{count} problem{'' if count == 1 else 's'}, "
-        f"{'up to ' if total.upper_bound else ''}${money(total.usd)} a month. "
-        f"{ran} of {len(scan.checks)} checks ran. Prices: {scan.price_source}."
-    )
-    if total.unpriced:
-        lines.append(f"{total.unpriced} with an unknown price, not in the total.")
+    lines.append(f"{summary(scan)} Prices: {scan.price_source}.")
+    if scan.total.unpriced:
+        lines.append(f"{scan.total.unpriced} with an unknown price, not in the total.")
     if scan.lab:
         lines.append("Using lab thresholds: ages and waiting times are shortened.")
     if scan.change:

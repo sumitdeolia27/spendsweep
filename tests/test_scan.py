@@ -49,6 +49,8 @@ class Demo:
     shown: Result
     calls: set[str]
     open_after_refusal: set[str]
+    public: Result
+    no_alert: Result
 
 
 def invoke(*args: str) -> Result:
@@ -85,7 +87,14 @@ def demo(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Demo]:
         table = invoke("scan", "--fail-over", "72.85")
         too_much = invoke("scan", "--fail-over", "72.84")
         shown = invoke("show")
-        yield Demo(planted, first, refused, table, too_much, shown, calls, still_open)
+        for name in ("SPENDSWEEP_SLACK_WEBHOOK", "SPENDSWEEP_SMTP_URL"):
+            patch.delenv(name, raising=False)
+        public = invoke("scan", "--redact", "--notify", "--format", "json")
+        patch.setenv("SPENDSWEEP_SLACK_WEBHOOK", "http://not-safe.test")
+        no_alert = invoke("scan", "--notify")
+        yield Demo(
+            planted, first, refused, table, too_much, shown, calls, still_open, public, no_alert
+        )
 
 
 def test_finds_8_of_8_and_no_look_alikes(demo: Demo) -> None:
@@ -106,6 +115,21 @@ def test_table_total(demo: Demo) -> None:
     assert "1 resource could not be judged: nat-" in demo.table.output
     assert "0 new, 0 gone, same cost (6 checks compared)" in demo.table.output
     assert "was first seen unused on" in demo.table.output
+
+
+def test_public_report_has_no_ids(demo: Demo) -> None:
+    assert demo.public.exit_code == 0
+    assert "No alert sent: set SPENDSWEEP_SLACK_WEBHOOK" in demo.public.stderr
+    document = json.loads(demo.public.stdout)
+    assert document["total"] == json.loads(demo.first.output)["total"]
+    for secret in ("123456789012", "arn:", *demo.planted.values()):
+        assert secret not in demo.public.output
+
+
+def test_alert_that_did_not_go_out_is_an_error(demo: Demo) -> None:
+    assert demo.no_alert.exit_code == 2
+    assert "8 problems" in demo.no_alert.stdout
+    assert "the alert was not sent" in demo.no_alert.stderr
 
 
 def test_scan_only_reads(demo: Demo) -> None:

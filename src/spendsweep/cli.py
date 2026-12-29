@@ -26,6 +26,7 @@ from spendsweep.fix.bench import Bench
 from spendsweep.fix.guard import RefusedError, UnclearError, choose_finding
 from spendsweep.fix.undo import Undoer, check_account, prune
 from spendsweep.inventory import AwsInventory, InventoryError
+from spendsweep.notify import NotifyError, message, send
 from spendsweep.prices import (
     KNOWN_KEYS,
     PriceBook,
@@ -35,7 +36,7 @@ from spendsweep.prices import (
     live_prices,
     price_api_region,
 )
-from spendsweep.report import as_json, as_table, money
+from spendsweep.report import as_json, as_table, money, redact, without_ids
 from spendsweep.rules import ALL_RULES
 from spendsweep.store import Store, StoreError, only_one_fixer
 
@@ -45,7 +46,11 @@ EXIT_CHECKS_FAILED = 3
 EXIT_SIGN_IN = 4
 EXIT_REFUSED = 5
 
-app = typer.Typer(no_args_is_help=True, add_completion=False)
+app = typer.Typer(
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_show_locals=False,  # they can hold keys and account numbers
+)
 prices_app = typer.Typer(no_args_is_help=True, help="Show or refresh the prices.")
 app.add_typer(prices_app, name="prices")
 backups_app = typer.Typer(no_args_is_help=True, help="List or prune SpendSweep's own backups.")
@@ -88,11 +93,12 @@ def _store() -> Iterator[Store]:
         yield store
 
 
-def _sign_in(region: str, settings: Settings) -> Aws:
+def _sign_in(region: str, settings: Settings, *, hide_ids: bool = False) -> Aws:
     try:
         return Aws(region, settings.scanner_role_arn)
     except SignInError as error:
-        _stop(f"could not sign in to AWS: {error}", EXIT_SIGN_IN)
+        why = without_ids(str(error)) if hide_ids else str(error)
+        _stop(f"could not sign in to AWS: {why}", EXIT_SIGN_IN)
 
 
 def _uses_mock() -> bool:
@@ -181,14 +187,22 @@ def scan(
             parser=_dollars, metavar="USD", help="Exit with 1 if waste is above this a month."
         ),
     ] = None,
+    hide_ids: Annotated[
+        bool, typer.Option("--redact", help="Hide account and resource IDs, also in the alert.")
+    ] = False,
+    notify: Annotated[
+        bool, typer.Option("--notify", help="Also send a short message to Slack or by email.")
+    ] = False,
     config: ConfigOption = None,
 ) -> None:
     """Look for waste. Only reads from AWS, never changes it."""
     settings = _settings(config)
     regions = tuple(dict.fromkeys(region or settings.regions))
-    aws = _sign_in(regions[0], settings)
+    aws = _sign_in(regions[0], settings, hide_ids=hide_ids)
     with _store() as store:
         result = _with_history(_scan_and_save(settings, regions, aws, store), store)
+    if hide_ids:
+        result = redact(result)  # after saving: the database is yours and keeps the IDs
 
     text = _render(result, output_format)
     if output is None:
@@ -198,8 +212,17 @@ def scan(
             output.write_text(text, encoding="utf-8")
         except OSError as error:
             _stop(f"cannot write {output}: {error.strerror}", EXIT_USAGE)
+    alert_failed = False
+    if notify:
+        try:
+            typer.echo(send(message(result)), err=True)  # the report alone goes to stdout
+        except NotifyError as error:
+            alert_failed = True
+            typer.echo(f"spendsweep: the alert was not sent: {error}", err=True)
     if result.failed:
         raise typer.Exit(EXIT_CHECKS_FAILED)
+    if alert_failed:
+        raise typer.Exit(EXIT_USAGE)
     if fail_over is not None and result.total.usd > fail_over:
         raise typer.Exit(EXIT_TOO_MUCH_WASTE)
 

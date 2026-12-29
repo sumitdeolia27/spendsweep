@@ -41,6 +41,42 @@ data "aws_iam_policy_document" "only_me" {
   }
 }
 
+# Written by `nightly.sh on`. Without it, or after `nightly.sh off`, GitHub is not trusted.
+data "terraform_remote_state" "oidc" {
+  count   = fileexists("${path.module}/../oidc/terraform.tfstate") ? 1 : 0
+  backend = "local"
+  config  = { path = "${path.module}/../oidc/terraform.tfstate" }
+}
+
+locals {
+  github = [for state in data.terraform_remote_state.oidc : state.outputs if can(state.outputs.subject)]
+}
+
+data "aws_iam_policy_document" "me_and_github" {
+  source_policy_documents = [data.aws_iam_policy_document.only_me.json]
+
+  dynamic "statement" {
+    for_each = local.github
+    content {
+      actions = ["sts:AssumeRoleWithWebIdentity"]
+      principals {
+        type        = "Federated"
+        identifiers = [statement.value.provider_arn]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "token.actions.githubusercontent.com:aud"
+        values   = ["sts.amazonaws.com"]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "token.actions.githubusercontent.com:sub"
+        values   = [statement.value.subject]
+      }
+    }
+  }
+}
+
 resource "aws_iam_policy" "scanner" {
   name   = "spendsweep-scanner"
   policy = file("${path.module}/scanner.json")
@@ -53,7 +89,7 @@ resource "aws_iam_policy" "fixer" {
 
 resource "aws_iam_role" "scanner" {
   name               = "spendsweep-scanner"
-  assume_role_policy = data.aws_iam_policy_document.only_me.json
+  assume_role_policy = data.aws_iam_policy_document.me_and_github.json
 }
 
 resource "aws_iam_role" "fixer" {

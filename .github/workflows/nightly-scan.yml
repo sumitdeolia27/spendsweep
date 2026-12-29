@@ -1,0 +1,46 @@
+# Scans the real AWS account every night. Set it up with docs/nightly.md.
+name: Nightly scan
+
+on:
+  schedule:
+    - cron: "37 20 * * *" # 02:07 in India; GitHub is often late at full hours
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-scan
+
+jobs:
+  scan:
+    name: Scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # lets this job prove to AWS which repo and branch it is
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
+          enable-cache: true
+      - run: uv sync --locked --no-dev
+      # Not aws-actions/configure-aws-credentials: it prints the role's ID in this public log.
+      - name: Get GitHub's signed proof of who this job is
+        run: |
+          curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
+            | jq -er .value >"$RUNNER_TEMP/github-token"
+      - name: Scan and send the alert
+        run: uv run --no-sync spendsweep scan --redact --notify
+        env: # boto3 swaps the proof for keys that last one hour
+          AWS_ROLE_ARN: ${{ secrets.SCANNER_ROLE_ARN }}
+          AWS_WEB_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/github-token
+          AWS_ROLE_SESSION_NAME: github-nightly
+          SPENDSWEEP_SLACK_WEBHOOK: ${{ secrets.SPENDSWEEP_SLACK_WEBHOOK }}
+          SPENDSWEEP_SMTP_URL: ${{ secrets.SPENDSWEEP_SMTP_URL }}
+          SPENDSWEEP_EMAIL_TO: ${{ secrets.SPENDSWEEP_EMAIL_TO }}

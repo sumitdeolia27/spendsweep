@@ -50,4 +50,4 @@ Every pull request and every push to `main` runs the code checks, builds and sca
 runs a scan in a fresh Kubernetes cluster ([ci.yml](.github/workflows/ci.yml)). A tag such as
 `v0.1.0` runs the same checks, then publishes the image to the GitHub Container Registry with a
 list of everything inside it ([release.yml](.github/workflows/release.yml)). GitHub holds no AWS
-keys.
+keys. It can also [scan a real account every night](docs/nightly.md) and send a short message.

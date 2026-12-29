@@ -33,7 +33,7 @@ spec:
             - name: scan
               image: spendsweep:dev
               imagePullPolicy: IfNotPresent     # kind loads the image locally
-              args: ["scan", "--config", "/etc/spendsweep/spendsweep.toml"]   # Phase 7 adds "--notify"
+              args: ["scan", "--config", "/etc/spendsweep/spendsweep.toml", "--notify"]
               envFrom:
                 - secretRef: { name: spendsweep-env }
               env:

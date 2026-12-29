@@ -37,8 +37,23 @@ def test_actions_and_images_are_pinned() -> None:
         assert re.search(r"@sha256:[0-9a-f]{64}$", image), image
 
 
+def test_only_the_nightly_scan_can_sign_in_to_aws() -> None:
+    can_sign_in = [f.name for f in WORKFLOWS if "id-token" in f.read_text(encoding="utf-8")]
+    assert can_sign_in == ["nightly-scan.yml"]
+    text = (ROOT / ".github" / "workflows" / "nightly-scan.yml").read_text(encoding="utf-8")
+    assert "scan --redact --notify" in text  # the log is public
+    assert "fixer" not in text.lower()
+
+
+def test_github_is_trusted_by_the_scanner_role_only() -> None:
+    roles = (ROOT / "infra" / "roles" / "main.tf").read_text(encoding="utf-8")
+    trust = dict(re.findall(r'"aws_iam_role" "(\w+)" {[^}]*policy_document\.(\w+)\.json', roles))
+    assert trust == {"scanner": "me_and_github", "fixer": "only_me"}
+    assert "StringLike" not in roles  # a wildcard could let other branches in
+
+
 def test_workflows_never_hold_aws_keys() -> None:
     for file in WORKFLOWS:
         text = file.read_text(encoding="utf-8")
-        assert "AWS_" not in text
+        assert not re.search(r"AWS_(ACCESS|SECRET|SESSION)|aws-access-key", text), file.name
         assert re.search(r"^permissions:\n  contents: read$", text, re.MULTILINE)
