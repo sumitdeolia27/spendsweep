@@ -4,53 +4,9 @@ SpendSweep finds cloud resources that cost money and do nothing, shows what each
 
 This file is the single source of truth. The project is built from it, one phase at a time. Written on 29 December 2026.
 
-**What has been tested so far.** A rough sketch of the checks, the money maths, the safety guards and the undo path was run against a mock AWS (moto 5.2.7). It found 8 of 8 planted problems and flagged 0 of 7 look-alikes. The IAM policies and the CronJob at the end were run through linters. A review later the same day changed parts of sections 4 to 8 and 10 and Appendices C and E; those changes have not been through the sketch or the linters. Nothing here has run on a real cluster or real AWS yet; Phases 4 and 6 do that.
+**What has been tested so far.** On a mock AWS (moto), the scan finds 8 of 8 planted problems and flags 0 of 7 look-alikes. The tests check this on every push, and GitHub also runs that scan in a fresh Kubernetes cluster. On real AWS, a Terraform lab in Mumbai was measured on 29 December 2026 with lab thresholds: 6 of 6 planted problems found, 0 of 5 look-alikes flagged ([docs/accuracy.md](docs/accuracy.md)). There the fixer role could not delete a disk without the opt-in tag. The NAT gateway and load balancer checks (NET-002 and NET-003) have run on the mock only.
 
-**Contents:** 1 Start here · 2 What it does · 3 How it works · 4 The eight checks · 5 Money · 6 Data · 7 Fixing safely · 8 Commands and settings · 9 Code layout · 10 Phases · 11 Facts to trust over memory · 12 Mock AWS quirks · 13 Upgrades after version 1 · 14 Showing it · Appendices C to E (files to copy)
-
----
-
-## 1. Start here
-
-### 1.1 Set up once (Windows)
-
-In PowerShell, then restart if it asks:
-
-```powershell
-wsl --install -d Ubuntu-24.04
-```
-
-Install Docker Desktop and turn on Settings → Resources → WSL integration → Ubuntu-24.04. Everything after this happens in the Ubuntu terminal:
-
-```bash
-sudo apt update && sudo apt install -y make git curl unzip jq sqlite3
-curl -LsSf https://astral.sh/uv/install.sh | sh     # Python and packages
-```
-
-The project lives in `D:\spendsweep`, which Ubuntu sees as `/mnt/d/spendsweep`. File access there is slower than inside Linux, and `chmod` has no effect on it, so try `chmod -x` on a file in your Linux home folder instead. Install `kind`, `kubectl`, Terraform and the AWS CLI when the phase that needs them starts.
-
-### 1.2 How to work
-
-Do one phase at a time, and stop when every "Done when" check passes. Then answer the "Explain" questions without notes before starting the next phase.
-
-### 1.3 The phases at a glance
-
-| Phase | What exists when it ends | Needs an AWS account |
-|---|---|---|
-| 0 | Repo and `make check` | No |
-| 1 | Two checks with correct prices | No |
-| 2 | All eight checks, history in SQLite | No |
-| 3 | Safe fixes, backup and undo | No |
-| | **Stop point A: full demo on a mock account, cost ₹0** | |
-| 4 | Docker image, nightly job on Kubernetes | No |
-| 5 | CI/CD on GitHub Actions | No |
-| | **Stop point B: Python, Linux, SQL, Docker, Kubernetes and CI/CD all visible, cost ₹0** | |
-| 6 | Terraform lab on real AWS, measured accuracy | Yes, about ₹13 for three hours |
-| 7 | Nightly scan of real AWS, Slack or email alert | Yes, almost free |
-| 8 | Local dashboard with a Fix button | No |
-| 9 | README, runbook, version 1.0 | No |
-
-If time is short, stop at A or B. Each one is a finished thing that can be shown.
+**Contents:** 2 What it does · 3 How it works · 4 The eight checks · 5 Money · 6 Data · 7 Fixing safely · 8 Commands and settings · 9 Code layout · 10 Phases · 11 Facts to trust over memory · 12 Mock AWS quirks · 13 Upgrades after version 1 · Appendices C to E (files to copy). The numbers start at 2 because other files refer to them.
 
 ---
 
@@ -184,7 +140,7 @@ Built-in list for Mumbai (`ap-south-1`), collected 29 December 2026:
 | `nat:hour` | 0.056 | AmazonEC2 | usage type ends `NatGateway-Hours` (not `RegionalNatGateway`) |
 | `alb:hour` | 0.0239 | AWSELB | usage type ends `LoadBalancerUsage`, application type |
 
-Add `regionCode=ap-south-1` to every filter. Mumbai usage types start with `APS3-`. The API itself answers only in `us-east-1`, `eu-central-1` and `ap-south-1`, whichever region is being priced. The filters are a starting point, not tested against the live API. If one returns zero products or more than one, stop with a clear error; do not guess. Each item in `PriceList` is a JSON **string**: parse it, then read `terms.OnDemand → priceDimensions → pricePerUnit.USD`. Always check `unit`: gp3 throughput comes back per **GiBps**-month, so divide by 1,024.
+Add `regionCode=ap-south-1` to every filter. Mumbai usage types start with `APS3-`. The API itself answers only in `us-east-1`, `eu-central-1` and `ap-south-1`, whichever region is being priced. On 29 December 2026 each filter returned exactly one product from the live API. If one returns zero products or more than one, stop with a clear error; do not guess. Each item in `PriceList` is a JSON **string**: parse it, then read `terms.OnDemand → priceDimensions → pricePerUnit.USD`. Always check `unit`: gp3 throughput comes back per **GiBps**-month, so divide by 1,024.
 
 ### 5.3 Numbers the tests must reproduce
 
@@ -367,7 +323,7 @@ Then make the change, read the resource again, and record `verified` or `failed`
 
 | Fix | Backup | Undo | Limits |
 |---|---|---|---|
-| Delete disk | Tagged snapshot | New disk from the snapshot: same zone, type, size, IOPS, throughput and tags, all saved in `undo_json` before the delete | New volume ID. The backup costs money until it is pruned. Encrypted disks are refused: the fixer has no permission to use a customer key, so a restore could fail. Look at this again in Phase 6. |
+| Delete disk | Tagged snapshot | New disk from the snapshot: same zone, type, size, IOPS, throughput and tags, all saved in `undo_json` before the delete | New volume ID. The backup costs money until it is pruned. Encrypted disks are refused: the fixer has no permission to use a customer key, so a restore could fail. |
 | gp2 → gp3 | Not needed | Change back to gp2 | At most 4 changes per disk in 24 hours, one at a time. It is done when AWS shows `optimizing` or `completed`. |
 | Stop server | Not needed | Start it | An automatic public IP will be different. Never offered when the type has instance store, because a stop erases it. |
 | Release Elastic IP | The address is written down | **Not guaranteed** | `aws ec2 allocate-address --domain vpc --address <ip>` works only if nobody else has taken it |
@@ -495,7 +451,7 @@ spendsweep/
 
 ## 10. Phases
 
-Each phase lists what to build, how to know it is done, what Sumit does by hand, and what he must be able to explain without notes.
+Each phase lists what to build and how to know it is done.
 
 ### Phase 0: repo and guardrails
 
@@ -508,10 +464,6 @@ Each phase lists what to build, how to know it is done, what Sumit does by hand,
 - `make check` passes and `./scripts/doctor.sh; echo $?` prints 0.
 - `git log -1 --format=%B` shows no co-author line.
 
-**By hand:** break `doctor.sh` on purpose and read the exit code. Try `chmod -x`, `which`, `env | sort`, `ps aux`, `top`, `df -h`.
-
-**Explain:** What does `set -euo pipefail` do? What is an exit code? What does a lock file protect you from?
-
 ### Phase 1: two checks with correct prices
 
 **Build:** `Finding`, `Inventory`, the price book with the built-in list (the cache comes with SQLite in Phase 2), EBS-001, EBS-002, the total without overlaps, `scan` as table and JSON, `scripts/seed_mock.py`, `make demo` (starts the mock, plants resources, scans, stops the mock), and `make mock-up` / `make mock-down` to keep the mock running while you try commands by hand. `mock-up` prints the `export` lines that point SpendSweep at the mock, the lab settings and a separate database.
@@ -520,10 +472,6 @@ Each phase lists what to build, how to know it is done, what Sumit does by hand,
 - Every number in 5.3 that these two checks cover is a passing test.
 - Each threshold has tests one step below, at, and one step above.
 - `make demo` prints both planted disks, and not the one tagged `spendsweep-ignore=true`.
-
-**By hand:** in a Python shell, call `describe_volumes` on the mock and read the raw JSON. Change one threshold and watch a test fail.
-
-**Explain:** Why `Decimal`? What is paging in an API? Why does a 200 GB gp2 disk save nothing?
 
 ### Phase 2: all eight checks and history
 
@@ -534,10 +482,6 @@ Each phase lists what to build, how to know it is done, what Sumit does by hand,
 - It flags none of these 7 look-alikes: an ignored disk, a snapshot an image needs, a busy server, an address in use, a 200 GB gp2 disk, a redirect-only load balancer, a NAT gateway with no metrics (listed as unknown).
 - A test proves that every AWS call made by `scan` has a name starting with `Describe` or `Get` (or is `AssumeRole`).
 - With one call refused (`uv run scripts/without.py DescribeAddresses scan`), the scan says `partial`, exits 3, and the open problems of both checks that need it (NET-001 and EC2-001) stay open.
-
-**By hand:** open the database with `sqlite3` and write five queries into `docs/queries.sql`: waste per scan; which check finds the most money; change since the scan before, over checks that ran in both; how many days each problem has been open; checks that failed.
-
-**Explain:** Why must a failed check not close a problem? What is a primary key? Which look-alike would a simple tool get wrong, and why?
 
 ### Phase 3: safe fixes and undo
 
@@ -552,10 +496,6 @@ Each phase lists what to build, how to know it is done, what Sumit does by hand,
 - Running the same fix twice makes one change.
 - A separate reviewer agrees: they compare the code with sections 5, 6 and 7 of SPEC.md and report only gaps that affect correctness or safety.
 
-**By hand:** delete guard 5 from the code, run the tests, see which one catches it, then restore it.
-
-**Explain:** What can go wrong between checking and changing? What does "running it twice is safe" mean, and how do you get it? Why two roles instead of one?
-
 ### Phase 4: Docker and Kubernetes
 
 **Build**
@@ -569,13 +509,6 @@ Each phase lists what to build, how to know it is done, what Sumit does by hand,
 - A second run adds a second scan to the same database.
 - A partial scan (exit 3) marks the Job failed without a retry, so it leaves one scan, not two.
 
-**By hand**
-- Follow one run with `kubectl get pods -w`, `describe`, `logs`.
-- From a temporary busybox pod: `nslookup mock-aws.spendsweep.svc.cluster.local`, `wget -qO- http://mock-aws:5000/moto-api/`.
-- Break it three ways and find each cause: wrong image name, memory limit of 8Mi, missing Secret.
-
-**Explain:** Image or container? Pod, Job, CronJob or Deployment? How does one pod find another by name? What happens at 02:00 if the laptop is asleep? Why is only one job allowed at a time?
-
 The cluster scans the mock. To try real AWS for one evening after Phase 6, pass temporary credentials with `aws configure export-credentials --format env-no-export` into the Secret. They stop working within 12 hours, which is why the real nightly scan lives in Phase 7.
 
 ### Phase 5: CI/CD
@@ -585,15 +518,9 @@ The cluster scans the mock. To try real AWS for one evening after Phase 6, pass 
 - `release.yml` on a `v*` tag: build, push to GitHub Container Registry, attach a list of what is inside the image (SBOM).
 - Every action pinned to a full commit SHA. Default permission `contents: read`. No AWS keys in GitHub, ever.
 
-**Done when:** a pull request with a broken test cannot be merged, `main` is green, and the released image runs on the laptop. Sumit pushes.
-
-**By hand:** add a rule on `main` that requires the CI checks to pass (free for public repos). Open one failed run, find the failing line, fix it.
-
-**Explain:** CI or CD? Why pin an action to a SHA and not a tag? (In March 2026 attackers [moved 75 of the 76 version tags](https://thehackernews.com/2026/03/trivy-security-scanner-github-actions.html) of `trivy-action` to code that stole secrets.) What is the difference between a cache and an artifact?
+**Done when:** a broken test turns the checks of a pull request red, `main` is green, and the released image runs on the laptop. Sumit pushes.
 
 ### Phase 6: real AWS lab
-
-**Before starting, by hand:** create an IAM user with MFA and stop using root. Attach `SignInLocalDevelopmentAccess` so `aws login` works. Create a $5 budget with an email alert. Install AWS CLI 2.32 or newer, run `aws login`, then `aws sts get-caller-identity`.
 
 **Build**
 - `infra/roles`: the scanner and fixer roles from Appendix C.
@@ -628,10 +555,6 @@ A NAT gateway and a load balancer are behind `enable_costly = false`. They add a
 - The fixer role fails to delete an untagged disk, using plain AWS CLI.
 - `lab.sh status` prints nothing after `down`.
 
-**By hand:** sign in to the idle server with `aws ec2-instance-connect ssh --instance-id <id> --connection-type eice` and collect proof that it is idle: `uptime`, `top`, `free -h`, `df -hT`, `lsblk`, `ss -tulpn`, `ip route`, `systemctl list-units --type=service --state=running`, `journalctl --since "1 hour ago"`. Compare with CloudWatch.
-
-**Explain:** What path does a packet take from the busy server to the internet? What is in the state file, and why is it secret? Plan or apply? What exactly stops the fixer from deleting the wrong disk?
-
 ### Phase 7: nightly scan of real AWS, with an alert
 
 **Build**
@@ -642,10 +565,6 @@ A NAT gateway and a load balancer are behind `enable_costly = false`. They add a
 
 **Done when:** a manual run posts the message, the public log shows no account or resource ID, and a run from another branch is refused by AWS.
 
-**By hand:** read the `sub` value of the repo with `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` and compare it with the trust policy.
-
-**Explain:** How does GitHub prove to AWS who it is without a password? What would a stolen webhook URL allow?
-
 ### Phase 8: local dashboard with a Fix button
 
 **Build:** `spendsweep serve`: total, trend over comparable scans, the problem list, one page per problem with its evidence, and a Fix button that shows the dry run first and then asks for the resource ID. It calls the same guard code as the command line.
@@ -654,11 +573,9 @@ A page that can delete cloud resources needs its own protection: listen on 127.0
 
 **Done when:** a POST without a token gets 403, a wrong Host header gets 400, a wrong typed ID is refused with its reason, and the page works at phone width.
 
-**Explain:** What is CSRF? Why is "it only runs on my laptop" not enough?
-
 ### Phase 9: finish
 
-**Build:** the README (section 14.1), `docs/runbook.md` (scan failed, job did not run, undo a fix, remove everything), three decision notes (why SQLite, why two roles, why matching gp2 speed), a changelog, and tag `v1.0.0`.
+**Build:** the README, `docs/runbook.md` (scan failed, job did not run, undo a fix, remove everything), three decision notes (why SQLite, why two roles, why matching gp2 speed), a changelog, and tag `v1.0.0`.
 
 **Done when:** a friend with a clean laptop runs the mock demo using only the README.
 
@@ -686,7 +603,7 @@ These changed recently or are often wrong in older articles. Checked in December
 | In a public repo, scheduled workflows are switched off after 60 days without activity. | [GitHub docs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows) |
 | CronJob `timeZone` is stable since Kubernetes 1.27. | [Kubernetes docs](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/) |
 
-The Mumbai prices in section 5.2 come from other sites, not from AWS directly: [ZenoCloud](https://zenocloud.io/blog/aws-cost-india/) (gp3, snapshot, NAT, load balancer, IPv4), [ArthaOps](https://arthaops.com/detectors/gp2-to-gp3-volume-arbitrage) (gp2), [TruCost](https://trucost.cloud/instances/ec2/ap-south-1/t3.micro) (`t3.micro`) and [eCorpIT](https://ecorpit.com/ebs-adaptive-volumes-gp3a-io2a-vs-gp3-database-cost-2026/) (IOPS, throughput, `gp3a`). Check them against the Price List API in Phase 6.
+The Mumbai prices in section 5.2 were first collected from other sites: [ZenoCloud](https://zenocloud.io/blog/aws-cost-india/) (gp3, snapshot, NAT, load balancer, IPv4), [ArthaOps](https://arthaops.com/detectors/gp2-to-gp3-volume-arbitrage) (gp2), [TruCost](https://trucost.cloud/instances/ec2/ap-south-1/t3.micro) (`t3.micro`) and [eCorpIT](https://ecorpit.com/ebs-adaptive-volumes-gp3a-io2a-vs-gp3-database-cost-2026/) (IOPS, throughput, `gp3a`). On 29 December 2026 all nine matched the Price List API. The `gp3a` rates have not been checked against it.
 
 ---
 
@@ -722,32 +639,6 @@ Do them in this order. Each is a small release with its own tests.
 | 8 | **Many accounts and trends** | One scanner role per account through AWS Organizations, PostgreSQL, Grafana charts, and savings checked against the real bill | Large |
 
 **Notes for upgrade 1.** `gp3a` bills for data stored, but it includes no free IOPS or throughput. In Mumbai the speed gp3 includes for free costs $22.80 a month on `gp3a`, the same as 250 GB of gp3 storage. So `gp3a` wins only when more than about 250 GB is empty, or the disk is very large. Read stored data from `VolumeConsumedBytes`. Mumbai rates: $0.0912 per GB for the first 500 GB stored, then $0.0684. Test values: 1,000 GB holding 350 GB, $91.20 → $54.72; 200 GB holding 90 GB, $18.24 → $31.01, so no finding; 500 GB holding 250 GB, equal, so no finding. Report only.
-
----
-
-## 14. Showing it
-
-### 14.1 README order
-
-One sentence on what it does. A screenshot. The mock demo in three commands. The accuracy table from Phase 6. A picture of the architecture. How a fix is kept safe. What it does not do. What the lab costs.
-
-### 14.2 Three-minute demo
-
-1. `make demo`: eight problems, one total.
-2. Point at the 200 GB gp2 disk that is **not** in the list and explain why.
-3. With `make mock-up` running, `spendsweep fix <disk>`: dry run. Then attach the disk (`scripts/seed_mock.py --attach <disk>`) and try `--apply`: refused, because it changed.
-4. Detach it, apply, undo.
-5. `uv run scripts/without.py DescribeAddresses scan`: two checks (NET-001 and EC2-001) cannot run, so the result is `partial`, not clean.
-
-### 14.3 Resume lines
-
-Fill the blanks only with numbers you measured. Use the first line after Phase 6, the second after Phases 4, 5 and 7, and the third after Phase 3.
-
-- Built SpendSweep, a Python tool that finds and safely removes idle AWS resources: __ of __ planted problems found, __ false alarms, in a Terraform test lab on real AWS.
-- Ran it nightly as a Kubernetes CronJob and shipped it with GitHub Actions, using keyless AWS access (OIDC), pinned actions and an image scan.
-- Made every fix a dry run first, re-checked, backed up and reversible, with __ tests on __ safety guards.
-
-If someone asks how it was built, say it plainly: you wrote and checked the spec, an AI assistant wrote much of the code, and you can explain and change every part. The "By hand" and "Explain" items are what make that true.
 
 ---
 

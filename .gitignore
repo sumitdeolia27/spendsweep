@@ -1,3 +1,6 @@
+# Private notes
+notes/
+
 # Secrets
 .env
 .env.*

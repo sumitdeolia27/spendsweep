@@ -791,7 +791,7 @@ def test_prune_takes_only_expired_backups_with_both_tags(world: World) -> None:
     assert world.changes == ["DeleteSnapshot"]
 
 
-# The demo from SPEC.md section 14.2, with the real commands
+# One disk from scan to undo, with the real commands
 
 
 def test_demo_by_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
