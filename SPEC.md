@@ -175,7 +175,7 @@ Built-in list for Mumbai (`ap-south-1`), collected 29 December 2026:
 | Key | USD | Service code | Filter that should return exactly one product |
 |---|---|---|---|
 | `ebs:gp2:gb` | 0.114 | AmazonEC2 | `volumeApiName=gp2`, `productFamily=Storage` |
-| `ebs:gp3:gb` | 0.0912 | AmazonEC2 | `volumeApiName=gp3`, `productFamily=Storage` |
+| `ebs:gp3:gb` | 0.0912 | AmazonEC2 | usage type ends `EBS:VolumeUsage.gp3` (not `VolumeUsage.MULTI_AZ_1.gp3`) |
 | `ebs:gp3:iops` | 0.0057 | AmazonEC2 | usage type ends `EBS:VolumeP-IOPS.gp3` |
 | `ebs:gp3:mibps` | 0.0456 | AmazonEC2 | usage type ends `EBS:VolumeP-Throughput.gp3` |
 | `snapshot:gb` | 0.05 | AmazonEC2 | usage type ends `EBS:SnapshotUsage` |

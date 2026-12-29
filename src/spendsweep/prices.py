@@ -127,9 +127,8 @@ _PRODUCTS: Mapping[str, _Product] = {
     "ebs:gp2:gb": _Product(
         "AmazonEC2", _PER_GB, {"volumeApiName": "gp2", "productFamily": "Storage"}
     ),
-    "ebs:gp3:gb": _Product(
-        "AmazonEC2", _PER_GB, {"volumeApiName": "gp3", "productFamily": "Storage"}
-    ),
+    # volumeApiName=gp3 would also match disks that live in two zones, at twice the price.
+    "ebs:gp3:gb": _Product("AmazonEC2", _PER_GB, {}, "EBS:VolumeUsage.gp3"),
     "ebs:gp3:iops": _Product("AmazonEC2", {"iops-mo": 1}, {}, "EBS:VolumeP-IOPS.gp3"),
     "ebs:gp3:mibps": _Product(
         # AWS prices this per GiBps, 1,024 times what we need.

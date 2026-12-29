@@ -67,6 +67,12 @@ def test_regional_nat_gateway_is_a_different_product() -> None:
     assert read_price("nat:hour", [virginia]) == Decimal("0.045")
 
 
+def test_gp3_in_two_zones_is_a_different_product() -> None:
+    normal = product("APS3-EBS:VolumeUsage.gp3", "GB-Mo", "0.0912")
+    two_zones = product("APS3-EBS:VolumeUsage.MULTI_AZ_1.gp3", "GB-Mo", "0.1824")
+    assert read_price("ebs:gp3:gb", [two_zones, normal]) == BUILT_IN[REGION]["ebs:gp3:gb"]
+
+
 @pytest.mark.parametrize(
     ("answers", "message"),
     [
