@@ -367,7 +367,7 @@ Then make the change, read the resource again, and record `verified` or `failed`
 
 | Fix | Backup | Undo | Limits |
 |---|---|---|---|
-| Delete disk | Tagged snapshot | New disk from the snapshot: same zone, type, size, IOPS, throughput and tags, all saved in `undo_json` before the delete | New volume ID. The backup costs money until it is pruned. |
+| Delete disk | Tagged snapshot | New disk from the snapshot: same zone, type, size, IOPS, throughput and tags, all saved in `undo_json` before the delete | New volume ID. The backup costs money until it is pruned. Encrypted disks are refused: the fixer has no permission to use a customer key, so a restore could fail. Look at this again in Phase 6. |
 | gp2 → gp3 | Not needed | Change back to gp2 | At most 4 changes per disk in 24 hours, one at a time. It is done when AWS shows `optimizing` or `completed`. |
 | Stop server | Not needed | Start it | An automatic public IP will be different. Never offered when the type has instance store, because a stop erases it. |
 | Release Elastic IP | The address is written down | **Not guaranteed** | `aws ec2 allocate-address --domain vpc --address <ip>` works only if nobody else has taken it |

@@ -283,6 +283,14 @@ def test_guard_8_dry_run_changes_nothing(world: World) -> None:
     assert "Saves $9.12 a month. The backup costs up to $5.00 a month" in text
 
 
+def test_encrypted_disk_is_reported_but_never_deleted(world: World) -> None:
+    disk = world.disk(Encrypted=True)
+    scan = world.scan("EBS-001")
+    assert [f.resource_id for f in scan.findings] == [disk]
+    refused(world, scan, disk, "the disk is encrypted")
+    assert world.exists(disk)
+
+
 @pytest.mark.parametrize("typed", ["yes", "vol-", " "])
 def test_guard_9_wrong_id_typed(world: World, typed: str) -> None:
     disk = world.disk()

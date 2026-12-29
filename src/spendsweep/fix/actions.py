@@ -92,6 +92,7 @@ class Changer:
                 "size_gb": volume["Size"],
                 "iops": volume.get("Iops"),
                 "throughput": volume.get("Throughput"),
+                "encrypted": bool(volume.get("Encrypted")),
                 "multi_attach": bool(volume.get("MultiAttachEnabled")),
                 "tags": {tag["Key"]: tag["Value"] for tag in volume.get("Tags", [])},
             }

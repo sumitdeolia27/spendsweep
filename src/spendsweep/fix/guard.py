@@ -143,6 +143,9 @@ class Fixer:
         self._still_the_same(finding)
         # 7. AWS itself would allow it.
         undo = self._changer.undo_details(fix, finding.resource_id, finding.facts)
+        if undo.get("encrypted"):
+            # Its key may be one the fixer role cannot use, and the DryRun does not show that.
+            raise RefusedError("the disk is encrypted, so undo might not be able to restore it")
         self._aws_agrees(fix, finding.resource_id, undo)
         return fix, undo
 
