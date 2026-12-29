@@ -1,0 +1,59 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: spendsweep-nightly
+  namespace: spendsweep
+spec:
+  schedule: "0 2 * * *"
+  timeZone: Asia/Kolkata
+  concurrencyPolicy: Forbid          # one writer for the SQLite file
+  startingDeadlineSeconds: 21600     # laptop asleep at 02:00: still run if it wakes by 08:00
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1                  # one retry after a crash
+      podFailurePolicy:                # no retry when SpendSweep itself reported the problem
+        rules:
+          - action: FailJob
+            onExitCodes: { containerName: scan, operator: In, values: [2, 3, 4] }
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          restartPolicy: Never
+          serviceAccountName: spendsweep
+          automountServiceAccountToken: false   # the job never talks to the Kubernetes API
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: scan
+              image: spendsweep:dev
+              imagePullPolicy: IfNotPresent     # kind loads the image locally
+              args: ["scan", "--config", "/etc/spendsweep/spendsweep.toml"]   # Phase 7 adds "--notify"
+              envFrom:
+                - secretRef: { name: spendsweep-env }
+              env:
+                - { name: AWS_ENDPOINT_URL, value: "http://mock-aws:5000" }
+                - { name: SPENDSWEEP_DB, value: /data/spendsweep.db }
+              resources:
+                requests: { cpu: 50m, memory: 128Mi }
+                limits: { memory: 256Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              volumeMounts:
+                - { name: data, mountPath: /data }
+                - { name: config, mountPath: /etc/spendsweep, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: data
+              persistentVolumeClaim: { claimName: spendsweep-data }
+            - name: config
+              configMap: { name: spendsweep-config }
+            - name: tmp
+              emptyDir: {}

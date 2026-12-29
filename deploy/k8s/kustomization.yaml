@@ -1,0 +1,15 @@
+# Apply with `make kind-up`, which also makes the Secret.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: spendsweep
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - storage.yaml
+  - cronjob.yaml
+  - mock-aws.yaml
+configMapGenerator:
+  - name: spendsweep-config
+    files: [spendsweep.toml]   # a copy of ../../spendsweep.lab.toml; a test keeps them equal
+generatorOptions:
+  disableNameSuffixHash: true  # every job reads the file when it starts

@@ -1,0 +1,104 @@
+# A mock AWS inside the cluster. It forgets everything when its pod restarts.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-aws
+spec:
+  selector: { app: mock-aws }
+  ports:
+    - port: 5000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-aws
+spec:
+  replicas: 1                          # two would each have their own resources
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: mock-aws }
+  template:
+    metadata:
+      labels: { app: mock-aws }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: moto
+          image: spendsweep-mock:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5000
+          readinessProbe:
+            httpGet: { path: /moto-api/, port: 5000 }
+            periodSeconds: 2
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: plant-waste
+spec:
+  backoffLimit: 0                      # a second try would plant some things twice
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: wait-for-mock
+          image: spendsweep-mock:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - -c
+            - |
+              import time, urllib.request
+              for _ in range(90):
+                  try:
+                      urllib.request.urlopen("http://mock-aws:5000/moto-api/", timeout=5)
+                      break
+                  except OSError:
+                      time.sleep(2)
+              else:
+                  raise SystemExit("the mock AWS did not answer")
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      containers:
+        - name: plant
+          image: spendsweep-mock:dev
+          imagePullPolicy: IfNotPresent
+          command: [python, scripts/seed_mock.py]
+          envFrom:
+            - secretRef: { name: spendsweep-env }
+          env:
+            - { name: AWS_ENDPOINT_URL, value: "http://mock-aws:5000" }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
