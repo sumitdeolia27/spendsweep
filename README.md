@@ -1,53 +1,144 @@
 # SpendSweep
 
-Finds AWS resources that cost money and do nothing, prices them, and fixes them only after you
-approve. [SPEC.md](SPEC.md) describes everything in detail.
+SpendSweep finds AWS resources that cost money and do nothing, shows what each one costs a month,
+and removes it safely after you approve.
 
-## Try it on a mock AWS
+![The dashboard: 8 problems waste up to $72.84 a month](docs/dashboard.png)
 
-It costs nothing and never touches real AWS.
+## Try it
+
+It runs on a mock AWS on your own computer. It costs nothing and needs no AWS account.
+
+You need Ubuntu on an Intel or AMD computer. On Windows, run `wsl --install -d Ubuntu-24.04` in
+PowerShell first, and do the rest in the Ubuntu window. Once, install the tools:
 
 ```bash
-bash scripts/install-node.sh   # once, if you have no Node: it builds the dashboard
-make setup    # once: install the locked packages and build the dashboard
-make demo     # plant waste in a mock AWS and scan it
-make dashboard   # the same in the browser, at http://127.0.0.1:8787
+sudo apt update && sudo apt install -y make git curl xz-utils
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-The dashboard shows the last scan: the total, the trend, and the evidence for each problem. It can
-also start a new scan, which only reads from AWS, and it lists earlier fixes with their undo
-commands. Its fix button runs the same safety checks as `spendsweep fix`, shows the plan first, and
-then asks you to type the resource ID. Only your own computer can open it.
+Then:
 
-## In Docker
+```bash
+git clone https://github.com/sumitdeolia27/spendsweep && cd spendsweep
+make setup
+make demo
+```
+
+`make setup` downloads Python, Node and the locked packages into your home folder. `make demo`
+plants waste in the mock, scans it, and ends like this:
+
+```text
+8 problems, up to $72.84 a month. 8 of 8 checks ran. Prices: built-in list, December 2026.
+```
+
+`make dashboard` shows the same in the browser, at http://127.0.0.1:8787.
+
+## What it finds
+
+| Problem | Fix |
+|---|---|
+| Disk that no server uses | back up, then delete |
+| Old gp2 disk that would be cheaper as gp3 | change the type |
+| Idle server | stop |
+| Elastic IP not in use | release |
+| Leftover snapshot | report only |
+| Stopped server that still pays for disks | report only |
+| NAT gateway with no traffic | report only |
+| Load balancer with nothing behind it | report only |
+
+## How accurate it is
+
+A Terraform lab planted waste, and things that only look like waste, in a real AWS account in
+Mumbai. SpendSweep found **6 of 6** planted problems and flagged **0 of 5** look-alikes.
+
+| Planted | Expected a month | Found |
+|---|---|---|
+| 8 GB gp3 disk, unattached | $0.73 | $0.73 |
+| 10 GB gp2 disk on the busy server | $0.23 | $0.23 |
+| Snapshot of a deleted 1 GB disk | $0.05 | $0.05 |
+| Stopped t3.micro with an 8 GB disk | $0.73 | $0.73 |
+| Idle t3.micro | $8.18 | $8.18 |
+| Elastic IP, not attached | $3.65 | $3.65 |
+
+[The full table](docs/accuracy.md) has the look-alikes too. The NAT gateway and load balancer checks
+were tested on the mock only, because those two cost more to plant.
+
+## How it works
+
+![AWS is read, checked, remembered and shown. A fix passes the guards, your approval and a backup.](docs/architecture.svg)
+
+| Part | Where |
+|---|---|
+| Reads AWS | [`aws.py`](src/spendsweep/aws.py), [`inventory.py`](src/spendsweep/inventory.py) |
+| The eight checks | [`rules/`](src/spendsweep/rules), one file each. They never talk to AWS |
+| Prices | [`prices.py`](src/spendsweep/prices.py) |
+| History, in SQLite | [`store.py`](src/spendsweep/store.py) |
+| Guards, fixes and undo | [`fix/`](src/spendsweep/fix), the only code that changes AWS |
+| Dashboard | [`dashboard/`](dashboard/src) in React and TypeScript, [`web/`](src/spendsweep/web) for its data |
+
+Why it is built this way: [SQLite](docs/decisions/0003-sqlite.md) ·
+[two roles](docs/decisions/0004-two-roles.md) ·
+[matching gp2 speed](docs/decisions/0005-gp2-speed.md) ·
+[React](docs/decisions/0002-react.md). [SPEC.md](SPEC.md) describes everything in detail.
+
+## How a fix is kept safe
+
+- Every fix is a dry run until you add `--apply` and type the full resource ID.
+- It works only in accounts you list and on resources you tagged `spendsweep-fix=allow`.
+- It reads the resource again first. If anything changed since the scan, it refuses.
+- A disk is deleted only after its backup is complete.
+- `spendsweep undo` brings it back. The exception is a released Elastic IP: somebody else may
+  already have it.
+- Scanning uses a role that can only read. Another role makes the changes, and AWS itself stops it
+  from touching a resource without the tag.
+- A check that could not run is shown as failed, never as "no waste".
+
+## Use it on your own AWS account
+
+Install the AWS command with `bash scripts/install-aws.sh`. Then `aws login` and
+`uv run spendsweep scan`. A scan only reads.
+
+It looks at Mumbai (`ap-south-1`). For another region add `--region`, or make a `spendsweep.toml`;
+[SPEC.md](SPEC.md#8-commands-and-settings) lists every setting, and the account list that fixes need.
+
+- [A scan every night on GitHub, with an email or Slack message](docs/nightly.md), without a stored
+  AWS key
+- [Something failed, or you want to undo a fix or remove everything](docs/runbook.md)
+
+## What it does not do
+
+- Several accounts at once, Azure or Google Cloud.
+- Suggest smaller servers or discount plans.
+- Fix anything without a person.
+- See your real bill. It uses list prices, before tax, credits and discounts.
+
+AWS has its own tool for this, Compute Optimizer. It is good, and it can also back up and delete
+unattached disks. Its list of idle resources has no Elastic IPs, old snapshots or empty load
+balancers. The other reason for SpendSweep is learning how such a tool works.
+
+## What the lab costs
+
+[The lab](docs/lab.md) costs about ₹4 an hour, or ₹13 for three hours. **Forgotten for a month it
+costs ₹3,100**, so `make lab-down` deletes it and proves that nothing is left.
+
+## Docker and Kubernetes
 
 ```bash
 make image        # build the image
 make image-test   # scan the mock with it, on a read-only file system
-make image-scan   # look for known security holes that have a fix
-```
-
-The image is 309 MB on disk (79 MB compressed), runs as user 10001 and writes only to `/data`,
-where the database lives.
-
-## In Kubernetes
-
-Needs Docker, [kind](https://kind.sigs.k8s.io/), kubectl and jq. On Ubuntu,
-`bash scripts/install-kind.sh` installs all but Docker.
-
-```bash
-make kind-up      # a small cluster on this machine, with a scan every night at 02:00
+make kind-up      # a small cluster on this computer, with a scan of the mock every night
 make kind-demo    # plant fresh waste and scan it now
-make kind-test    # check a second scan and a failed scan
 make kind-down    # delete the cluster and its data
 ```
 
-The cluster scans the mock only. Its nightly scan runs only while the computer and Docker are on.
+These need Docker. The cluster also needs [kind](https://kind.sigs.k8s.io/), kubectl and jq, which
+`bash scripts/install-kind.sh` installs on Ubuntu. The image is 309 MB on disk (79 MB compressed).
+It runs as user 10001 and writes only to `/data`, where the database lives.
 
-## On GitHub
+## Working on it
 
-Every pull request and every push to `main` runs the code checks, builds and scans the image, and
-runs a scan in a fresh Kubernetes cluster ([ci.yml](.github/workflows/ci.yml)). A tag such as
-`v0.1.0` runs the same checks, then publishes the image to the GitHub Container Registry with a
-list of everything inside it ([release.yml](.github/workflows/release.yml)). GitHub holds no AWS
-keys. It can also [scan a real account every night](docs/nightly.md) and send a short message.
+`make check` runs everything that must pass, without the network, and `make help` lists the other
+commands. GitHub runs the same checks on every push, scans the image for known security holes, and
+tests it in a fresh cluster. A version tag also publishes the image to the GitHub Container
+Registry, with a list of everything inside it.

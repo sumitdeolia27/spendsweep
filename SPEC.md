@@ -729,7 +729,7 @@ Do them in this order. Each is a small release with its own tests.
 
 ### 14.1 README order
 
-One sentence on what it does. A screenshot. The mock demo in three commands. The accuracy table from Phase 6. How a fix is kept safe. What it does not do. What the lab costs.
+One sentence on what it does. A screenshot. The mock demo in three commands. The accuracy table from Phase 6. A picture of the architecture. How a fix is kept safe. What it does not do. What the lab costs.
 
 ### 14.2 Three-minute demo
 

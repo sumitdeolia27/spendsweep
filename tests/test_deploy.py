@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from spendsweep import __version__
+
 ROOT = Path(__file__).parent.parent
 K8S = ROOT / "deploy" / "k8s"
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
@@ -57,3 +59,21 @@ def test_workflows_never_hold_aws_keys() -> None:
         text = file.read_text(encoding="utf-8")
         assert not re.search(r"AWS_(ACCESS|SECRET|SESSION)|aws-access-key", text), file.name
         assert re.search(r"^permissions:\n  contents: read$", text, re.MULTILINE)
+
+
+def test_documents_match_the_project() -> None:
+    """Every link leads to a file, and every `make` command exists."""
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    targets = set(re.findall(r"^([a-z -]+):", makefile, re.MULTILINE))
+    known = {name for line in targets for name in line.split()}
+    for page in [ROOT / "README.md", *(ROOT / "docs").rglob("*.md")]:
+        text = page.read_text(encoding="utf-8")
+        for link in re.findall(r"\]\(([^)#\s]+)", text):
+            assert link.startswith("https://") or (page.parent / link).exists(), (page.name, link)
+        used = re.findall(r"(?:^|`)make ([a-z-]+)", text, re.MULTILINE)
+        assert set(used) <= known, page.name
+
+
+def test_the_version_is_in_the_changelog() -> None:
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert re.findall(r"^## (\S+),", changelog, re.MULTILINE)[0] == __version__

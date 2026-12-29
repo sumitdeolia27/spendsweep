@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Waste and look-alikes on REAL AWS, in your own account. It costs money until `down`.
-# Usage: ./scripts/lab.sh up | status | report | env | down
+# Usage: ./scripts/lab.sh up | status | report | env | down | roles-down
 #   up       show the plan and the cost, ask, then build
 #   status   list everything that exists; prints nothing when all is gone
 #   report   scan, compare with what was planted, write docs/accuracy.md
 #   env      print the lines that point `spendsweep` at the lab
 #   down     delete everything, also backups and restored disks, then prove it
+#   roles-down  delete the two roles too, after `down` and `nightly.sh off`
 # Settings: LAB_COSTLY=true adds a NAT gateway and a load balancer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -86,8 +87,19 @@ case "${1:-}" in
     lab_py clean
     echo "lab: nothing is left. The two roles stay; they are free."
     ;;
+  roles-down)
+    sign_in
+    for part in oidc lab; do # both use the roles
+      state="infra/$part/terraform.tfstate"
+      if [[ -f "$state" && "$(jq '.resources | length' "$state")" != 0 ]]; then
+        stop "$part still exists; run 'make nightly-off' and 'make lab-down' first"
+      fi
+    done
+    tf roles init -input=false >/dev/null
+    tf roles destroy
+    ;;
   *)
-    echo "usage: $0 up | status | report | env | down" >&2
+    echo "usage: $0 up | status | report | env | down | roles-down" >&2
     exit 2
     ;;
 esac

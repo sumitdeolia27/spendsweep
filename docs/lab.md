@@ -57,5 +57,5 @@ uv run spendsweep fix <id> --apply    # asks for the ID, then does it
 
 - `.lab/` and the Terraform state hold your account number. Git ignores both.
 - `lab-down` also deletes the backups that fixes made of lab disks. It leaves the two IAM roles,
-  which are free.
+  which are free. `make roles-down` deletes them.
 - A deleted server stays visible in the console for about an hour. It costs nothing.

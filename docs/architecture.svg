@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 730" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif"><title>How SpendSweep works</title><defs><marker id="b" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M1 1l7 4-7 4z" fill="#2457f5" stroke="#2457f5" stroke-linejoin="round"/></marker><marker id="g" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M1 1l7 4-7 4z" fill="#23976a" stroke="#23976a" stroke-linejoin="round"/></marker></defs>
+<rect x="0" y="0" width="1200" height="730" rx="24" fill="#e4e6f7"/>
+<g transform="translate(40 28) scale(.85)"><rect width="52" height="52" rx="14" fill="#cfe1ff"/><path d="M35 9L27.500 23" stroke="#173a8f" stroke-width="4" stroke-linecap="round"/><path d="M19 20.500l15.500 8-2.500 4.500-15.500-8z" fill="#173a8f"/><path d="M15 26l16.500 8.500c-1.500 4-3.500 6.500-6.500 8.500l-2-3.500-1.500 4.500-5-2.500 1.500-4-4 2.500-4-3c3.500-2.500 5-6 5-11z" fill="#2563ff"/></g>
+<text x="98" y="59" font-size="25" fill="#12142b" font-weight="700" text-anchor="start">How SpendSweep works</text>
+<rect x="40" y="100" width="150" height="430" rx="18" fill="#22264d"/>
+<circle cx="115.0" cy="240.0" r="24.0" fill="#f5a02c"/>
+<g transform="translate(100.6 225.6) scale(1.2)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v6H4zM4 13h16v6H4zM7.500 8h.1M7.500 16h.1"/></g>
+<text x="115" y="300" font-size="19" fill="#fff" font-weight="700" text-anchor="middle">Your AWS</text>
+<text x="115" y="325" font-size="19" fill="#fff" font-weight="700" text-anchor="middle">account</text>
+<text x="115" y="358" font-size="14" fill="#c9cdee" font-weight="400" text-anchor="middle">or a mock on</text>
+<text x="115" y="377" font-size="14" fill="#c9cdee" font-weight="400" text-anchor="middle">your laptop</text>
+<rect x="238" y="100" width="922" height="204" rx="18" fill="#eef3ff" stroke="#c6d6ff"/>
+<text x="262" y="135" font-size="18" fill="#2457f5" font-weight="700" text-anchor="start">Find the waste</text>
+<text x="402" y="135" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">With the scanner role, which can only read</text>
+<rect x="238" y="326" width="922" height="204" rx="18" fill="#ecf8f2" stroke="#bfe5d3"/>
+<text x="262" y="361" font-size="18" fill="#14724a" font-weight="700" text-anchor="start">Fix it, only if you say so</text>
+<text x="494" y="361" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">With the fixer role, which can change only the resources you tagged</text>
+<rect x="262" y="152" width="192" height="132" rx="14" fill="#fff" stroke="#dfe2f2"/>
+<circle cx="296.0" cy="186.0" r="18.0" fill="#2457f5"/>
+<g transform="translate(285.2 175.2) scale(0.9)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.500" cy="10.500" r="6"/><path d="M15.500 15.500L20 20"/></g>
+<text x="324" y="192" font-size="17" fill="#12142b" font-weight="600" text-anchor="start">Collect</text>
+<text x="278" y="234" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">Disks, servers, IPs</text>
+<text x="278" y="256" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">and their traffic</text>
+<rect x="488" y="152" width="192" height="132" rx="14" fill="#fff" stroke="#dfe2f2"/>
+<circle cx="522.0" cy="186.0" r="18.0" fill="#2457f5"/>
+<g transform="translate(511.2 175.2) scale(0.9)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l2 2 3-4M4 16l2 2 3-4M13 7h7M13 16h7"/></g>
+<text x="550" y="192" font-size="17" fill="#12142b" font-weight="600" text-anchor="start">8 checks</text>
+<text x="504" y="234" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">Each problem gets</text>
+<text x="504" y="256" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">a price a month</text>
+<rect x="714" y="152" width="192" height="132" rx="14" fill="#fff" stroke="#dfe2f2"/>
+<circle cx="748.0" cy="186.0" r="18.0" fill="#2457f5"/>
+<g transform="translate(737.2 175.2) scale(0.9)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6c0-3 16-3 16 0v12c0 3-16 3-16 0zM4 6c0 3 16 3 16 0M4 12c0 3 16 3 16 0"/></g>
+<text x="776" y="192" font-size="17" fill="#12142b" font-weight="600" text-anchor="start">Remember</text>
+<text x="730" y="234" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">Every scan and fix</text>
+<text x="730" y="256" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">in one SQLite file</text>
+<rect x="940" y="152" width="192" height="132" rx="14" fill="#fff" stroke="#dfe2f2"/>
+<circle cx="974.0" cy="186.0" r="18.0" fill="#2457f5"/>
+<g transform="translate(963.2 175.2) scale(0.9)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-8M21 20H3"/></g>
+<text x="1002" y="192" font-size="17" fill="#12142b" font-weight="600" text-anchor="start">Show</text>
+<text x="956" y="234" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">Table, dashboard,</text>
+<text x="956" y="256" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">email or Slack</text>
+<rect x="940" y="378" width="192" height="132" rx="14" fill="#fff" stroke="#dfe2f2"/>
+<circle cx="974.0" cy="412.0" r="18.0" fill="#23976a"/>
+<g transform="translate(963.2 401.2) scale(0.9)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6zM8.500 12l2.500 2.500 4.500-5"/></g>
+<text x="1002" y="418" font-size="17" fill="#12142b" font-weight="600" text-anchor="start">Guards</text>
+<text x="956" y="460" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">Still the same? Tagged?</text>
+<text x="956" y="482" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">Would AWS allow it?</text>
+<rect x="714" y="378" width="192" height="132" rx="14" fill="#fff" stroke="#dfe2f2"/>
+<circle cx="748.0" cy="412.0" r="18.0" fill="#23976a"/>
+<g transform="translate(737.2 401.2) scale(0.9)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c1-8 15-8 16 0"/></g>
+<text x="776" y="418" font-size="17" fill="#12142b" font-weight="600" text-anchor="start">You decide</text>
+<text x="730" y="460" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">Type the full ID.</text>
+<text x="730" y="482" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">Anything else stops it</text>
+<rect x="488" y="378" width="192" height="132" rx="14" fill="#fff" stroke="#dfe2f2"/>
+<circle cx="522.0" cy="412.0" r="18.0" fill="#23976a"/>
+<g transform="translate(511.2 401.2) scale(0.9)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14l2.500-9h11L20 14v5H4zM4 14h16M7.500 16.500h.1"/></g>
+<text x="550" y="418" font-size="17" fill="#12142b" font-weight="600" text-anchor="start">Back up</text>
+<text x="504" y="460" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">A copy of the disk,</text>
+<text x="504" y="482" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">before it is deleted</text>
+<rect x="262" y="378" width="192" height="132" rx="14" fill="#fff" stroke="#dfe2f2"/>
+<circle cx="296.0" cy="412.0" r="18.0" fill="#23976a"/>
+<g transform="translate(285.2 401.2) scale(0.9)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7a5 5 0 0 1-6.500 5.500L7 19a2 2 0 0 1-3-3l6.500-6.500A5 5 0 0 1 16 4l-2.500 3 3 3z"/></g>
+<text x="324" y="418" font-size="17" fill="#12142b" font-weight="600" text-anchor="start">Fix</text>
+<text x="278" y="460" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">Then look again: did it</text>
+<text x="278" y="482" font-size="15" fill="#565b7a" font-weight="400" text-anchor="start">work? Undo is ready</text>
+<path d="M194 218H253" fill="none" stroke="#2457f5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#b)"/>
+<path d="M253 444H203" fill="none" stroke="#23976a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#g)"/>
+<path d="M458 218H479" fill="none" stroke="#2457f5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#b)"/>
+<path d="M484 444H463" fill="none" stroke="#23976a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#g)"/>
+<path d="M684 218H705" fill="none" stroke="#2457f5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#b)"/>
+<path d="M710 444H689" fill="none" stroke="#23976a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#g)"/>
+<path d="M910 218H931" fill="none" stroke="#2457f5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#b)"/>
+<path d="M936 444H915" fill="none" stroke="#23976a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#g)"/>
+<path d="M1036 288V369" fill="none" stroke="#23976a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#g)"/>
+<text x="40" y="574" font-size="18" fill="#12142b" font-weight="700" text-anchor="start">Where it runs</text>
+<rect x="40" y="594" width="360" height="96" rx="16" fill="#fcfcff" stroke="#dfe2f2"/>
+<circle cx="78.0" cy="642.0" r="20.0" fill="#45617f"/>
+<g transform="translate(66 630) scale(1)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v10H5zM2.500 19h19"/></g>
+<text x="114" y="637" font-size="17" fill="#12142b" font-weight="600" text-anchor="start">Your computer</text>
+<text x="114" y="662" font-size="14.5" fill="#565b7a" font-weight="400" text-anchor="start">Commands and the dashboard</text>
+<rect x="420" y="594" width="360" height="96" rx="16" fill="#fcfcff" stroke="#dfe2f2"/>
+<circle cx="458.0" cy="642.0" r="20.0" fill="#45617f"/>
+<g transform="translate(446 630) scale(1)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14.500A8 8 0 1 1 10 4a6.500 6.500 0 0 0 9 10.500z"/></g>
+<text x="494" y="637" font-size="17" fill="#12142b" font-weight="600" text-anchor="start">GitHub, every night</text>
+<text x="494" y="662" font-size="14.5" fill="#565b7a" font-weight="400" text-anchor="start">Reads real AWS, then sends a message</text>
+<rect x="800" y="594" width="360" height="96" rx="16" fill="#fcfcff" stroke="#dfe2f2"/>
+<circle cx="838.0" cy="642.0" r="20.0" fill="#45617f"/>
+<g transform="translate(826 630) scale(1)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9"/></g>
+<text x="874" y="637" font-size="17" fill="#12142b" font-weight="600" text-anchor="start">Kubernetes, every night</text>
+<text x="874" y="662" font-size="14.5" fill="#565b7a" font-weight="400" text-anchor="start">Practice cluster with the mock AWS</text>
+</svg>
