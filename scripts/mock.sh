@@ -10,10 +10,12 @@ readonly pid_file="$dir/pid"
 # Without this, about 1,350 built-in snapshots would look like yours.
 export MOTO_EC2_LOAD_DEFAULT_AMIS=false
 
+# use_mock PORT NAME: the mock starts empty, so its database does too
 use_mock() {
   export AWS_ENDPOINT_URL="http://127.0.0.1:$1"
   export AWS_ACCESS_KEY_ID=testing AWS_SECRET_ACCESS_KEY=testing AWS_SESSION_TOKEN=testing
-  export SPENDSWEEP_CONFIG="$PWD/spendsweep.lab.toml" SPENDSWEEP_DB="$PWD/$dir/spendsweep.db"
+  export SPENDSWEEP_CONFIG="$PWD/spendsweep.lab.toml" SPENDSWEEP_DB="$PWD/$dir/$2.db"
+  rm -f "$SPENDSWEEP_DB"
   unset AWS_PROFILE
 }
 
@@ -50,7 +52,7 @@ case "${1:-}" in
     fi
     start 5000
     echo "$server" >"$pid_file"
-    use_mock 5000
+    use_mock 5000 spendsweep
     uv run --no-sync python scripts/seed_mock.py
     echo
     echo "The mock is running. Paste these lines, then try: uv run spendsweep scan"
@@ -72,7 +74,7 @@ case "${1:-}" in
   demo)
     start 5001 # not 5000, so a mock you started yourself is left alone
     trap 'kill "$server" 2>/dev/null || true' EXIT
-    use_mock 5001
+    use_mock 5001 demo
     uv run --no-sync python scripts/seed_mock.py
     echo
     uv run --no-sync spendsweep scan

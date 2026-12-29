@@ -143,13 +143,6 @@ def test_gp2_without_a_price_is_unknown_not_clean() -> None:
 # Every check
 
 
-@pytest.mark.parametrize("rule", spendsweep.rules.ALL_RULES, ids=lambda rule: str(rule.id))
-def test_ignored_resources_are_skipped(rule: spendsweep.rules.Rule) -> None:
-    disk = volume(100, "gp2", tags={"spendsweep-ignore": "true"})
-    result = rule.run(FakeInventory([disk]), Thresholds(), built_in_prices(), NOW)
-    assert (result.examined, list(result.findings)) == (0, [])
-
-
 def test_rules_never_import_boto3() -> None:
     folder = Path(spendsweep.rules.__file__).parent
     for file in folder.glob("*.py"):

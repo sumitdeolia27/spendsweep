@@ -110,7 +110,7 @@ def test_failed_check_is_not_clean_and_others_still_run() -> None:
 
     assert [c.rule_id for c in scan.failed] == ["EBS-001"]
     assert [f.rule_id for f in scan.findings] == ["EBS-002"]
-    assert "1 of 2 checks ran" in table
+    assert "7 of 8 checks ran" in table
     assert "FAILED EBS-001 in ap-south-1: GetMetricStatistics: permission denied" in table
     assert json.loads(as_json(scan))["status"] == "partial"
 
@@ -121,7 +121,7 @@ def test_table() -> None:
     assert "account ••••9012" in table
     assert "123456789012" not in table
     assert "vol-0123…def0" in table
-    assert "2 problems, $9.35 a month. 2 of 2 checks ran. Prices: test list." in table
+    assert "2 problems, $9.35 a month. 8 of 8 checks ran. Prices: test list." in table
     assert "lab thresholds" in table
 
 

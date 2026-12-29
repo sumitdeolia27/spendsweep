@@ -1,4 +1,4 @@
-"""Runs the checks, removes overlaps and adds up the savings."""
+"""Runs the checks, removes overlaps, adds up the savings and compares two scans."""
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -9,6 +9,8 @@ from spendsweep.config import Thresholds
 from spendsweep.inventory import Inventory, InventoryError
 from spendsweep.prices import PriceBook
 from spendsweep.rules.base import Finding, Rule
+
+type ProblemKey = tuple[str, str, str]  # check, region, resource
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,17 @@ class Total:
 
 
 @dataclass(frozen=True)
+class Change:
+    """What is different since the scan before, over checks that ran in both."""
+
+    since: datetime
+    checks: int
+    new: int
+    gone: int
+    usd: Decimal
+
+
+@dataclass(frozen=True)
 class Scan:
     account_id: str
     regions: Sequence[str]
@@ -38,14 +51,28 @@ class Scan:
     findings: Sequence[Finding]
     price_source: str
     lab: bool
+    id: str = ""
+    notes: Sequence[str] = ()
+    first_seen: Mapping[ProblemKey, datetime] = field(default_factory=dict)
+    change: Change | None = None
 
     @property
     def failed(self) -> Sequence[CheckRun]:
         return [check for check in self.checks if check.error is not None]
 
     @property
+    def status(self) -> str:
+        if not self.failed:
+            return "complete"
+        return "failed" if len(self.failed) == len(self.checks) else "partial"
+
+    @property
     def total(self) -> Total:
         return add_up(self.findings)
+
+
+def problem_key(finding: Finding) -> ProblemKey:
+    return finding.rule_id, finding.region, finding.resource_id
 
 
 def add_up(findings: Iterable[Finding]) -> Total:
@@ -70,6 +97,39 @@ def add_up(findings: Iterable[Finding]) -> Total:
     )
 
 
+def compare(before: Scan, after: Scan) -> Change | None:
+    """None when no check ran in both. A failed check must not look like a saving."""
+
+    def ran(scan: Scan) -> set[tuple[str, str]]:
+        return {(c.rule_id, c.region) for c in scan.checks if c.error is None}
+
+    both = ran(before) & ran(after)
+    if not both:
+        return None
+    not_judged = {
+        (c.rule_id, c.region, resource)
+        for scan in (before, after)
+        for c in scan.checks
+        for resource in c.unknown
+    }
+
+    def comparable(scan: Scan) -> dict[ProblemKey, Finding]:
+        return {
+            problem_key(f): f
+            for f in scan.findings
+            if (f.rule_id, f.region) in both and problem_key(f) not in not_judged
+        }
+
+    old, new = comparable(before), comparable(after)
+    return Change(
+        since=before.started_at,
+        checks=len(both),
+        new=len(new.keys() - old.keys()),
+        gone=len(old.keys() - new.keys()),
+        usd=add_up(new.values()).usd - add_up(old.values()).usd,
+    )
+
+
 def run_checks(
     rules: Iterable[Rule],
     inventories: Mapping[str, Inventory],
@@ -89,10 +149,14 @@ def run_checks(
                 continue
             checks.append(CheckRun(rule.id, region, result.examined, result.unknown))
             findings.extend(result.findings)
-    findings.sort(key=_most_expensive_first)
-    return checks, findings
+    return checks, sort_findings(findings)
 
 
-def _most_expensive_first(finding: Finding) -> tuple[bool, Decimal, str, str]:
-    usd = finding.monthly_usd
-    return usd is None, -(usd or Decimal(0)), finding.rule_id, finding.resource_id
+def sort_findings(findings: Iterable[Finding]) -> list[Finding]:
+    """Most expensive first; unknown prices last."""
+
+    def key(finding: Finding) -> tuple[bool, Decimal, str, str]:
+        usd = finding.monthly_usd
+        return usd is None, -(usd or Decimal(0)), finding.rule_id, finding.resource_id
+
+    return sorted(findings, key=key)

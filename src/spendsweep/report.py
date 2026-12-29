@@ -1,9 +1,11 @@
 """A scan as a table for people and as JSON for programs."""
 
 import json
+import re
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from spendsweep.engine import Scan
+from spendsweep.engine import Change, Scan, problem_key
 from spendsweep.rules.base import Finding, Fix
 
 _FIX_LABELS = {
@@ -20,8 +22,24 @@ def money(usd: Decimal) -> str:
 
 
 def short_id(resource_id: str) -> str:
-    kind, dash, rest = resource_id.partition("-")
-    return f"{kind}{dash}{rest[:4]}…{rest[-4:]}" if len(rest) > 10 else resource_id
+    """Shorten AWS's own IDs. Names that people chose stay whole."""
+    found = re.fullmatch(r"([a-z]+-)([0-9a-f]{4})[0-9a-f]{3,}([0-9a-f]{4})", resource_id)
+    return f"{found[1]}{found[2]}…{found[3]}" if found else resource_id
+
+
+def _day(when: datetime) -> str:
+    return f"{when.astimezone():%d %b %Y}"
+
+
+def _change_line(change: Change) -> str:
+    if change.usd == 0:
+        money_text = "same cost"
+    else:
+        money_text = f"${money(abs(change.usd))} a month {'more' if change.usd > 0 else 'less'}"
+    return (
+        f"Since {change.since.astimezone():%d %b %Y %H:%M}: {change.new} new, "
+        f"{change.gone} gone, {money_text} ({change.checks} checks compared)."
+    )
 
 
 def _amount(finding: Finding) -> str:
@@ -32,7 +50,7 @@ def _amount(finding: Finding) -> str:
 
 
 def as_table(scan: Scan) -> str:
-    when = f"{scan.started_at:%d %b %Y %H:%M}"
+    when = f"{scan.started_at.astimezone():%d %b %Y %H:%M}"
     lines = [
         f"SpendSweep   account ••••{scan.account_id[-4:]}   {', '.join(scan.regions)}   {when}",
         "",
@@ -64,28 +82,49 @@ def as_table(scan: Scan) -> str:
         lines.append(f"{total.unpriced} with an unknown price, not in the total.")
     if scan.lab:
         lines.append("Using lab thresholds: ages and waiting times are shortened.")
+    if scan.change:
+        lines.append(_change_line(scan.change))
+    for f in scan.findings:
+        seen = scan.first_seen.get(problem_key(f))
+        # AWS does not say how long an address has been unused, so say what we know.
+        if f.rule_id == "NET-001" and seen and seen < scan.started_at:
+            lines.append(f"{short_id(f.resource_id)} was first seen unused on {_day(seen)}.")
+    lines.extend(scan.notes)
     lines.extend(f"FAILED {c.rule_id} in {c.region}: {c.error}" for c in scan.failed)
-    lines.extend(
-        f"Could not be judged by {c.rule_id}: {short_id(resource)} ({why})"
-        for c in scan.checks
-        for resource, why in c.unknown.items()
-    )
+    unknown = [
+        f"{short_id(resource)} ({why})" for c in scan.checks for resource, why in c.unknown.items()
+    ]
+    if unknown:
+        noun = "resource" if len(unknown) == 1 else "resources"
+        lines.append(f"{len(unknown)} {noun} could not be judged: {', '.join(unknown)}.")
     return "\n".join(lines) + "\n"
 
 
 def as_json(scan: Scan) -> str:
     total = scan.total
+    change = scan.change
     document = {
+        "scan_id": scan.id,
         "account_id": scan.account_id,
         "regions": list(scan.regions),
         "started_at": scan.started_at.isoformat(),
-        "status": "partial" if scan.failed else "complete",
+        "status": scan.status,
         "lab_thresholds": scan.lab,
         "price_source": scan.price_source,
+        "notes": list(scan.notes),
         "total": {
             "monthly_usd": str(total.usd),
             "upper_bound": total.upper_bound,
             "unpriced": total.unpriced,
+        },
+        "change": None
+        if change is None
+        else {
+            "since": change.since.isoformat(),
+            "checks_compared": change.checks,
+            "new": change.new,
+            "gone": change.gone,
+            "monthly_usd": str(change.usd),
         },
         "checks": [
             {
@@ -103,6 +142,9 @@ def as_json(scan: Scan) -> str:
                 **f.model_dump(mode="json"),
                 "monthly_usd": None if f.monthly_usd is None else str(f.monthly_usd),
                 "fingerprint": f.fingerprint,
+                "first_seen_at": seen.isoformat()
+                if (seen := scan.first_seen.get(problem_key(f)))
+                else None,
             }
             for f in scan.findings
         ],
