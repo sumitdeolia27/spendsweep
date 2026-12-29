@@ -1,9 +1,11 @@
 """Things in deploy/ that must stay equal to something else in the project."""
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
 K8S = ROOT / "deploy" / "k8s"
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 
 
 def test_cluster_uses_the_lab_settings() -> None:
@@ -23,3 +25,20 @@ def test_secret_example_has_no_real_values_and_is_not_applied() -> None:
     assert values == ["replace-me"] * 3
     listed = (K8S / "kustomization.yaml").read_text(encoding="utf-8").splitlines()
     assert not [line for line in listed if "secret" in line and "#" not in line]
+
+
+def test_actions_and_images_are_pinned() -> None:
+    assert WORKFLOWS
+    for file in WORKFLOWS:
+        for used in re.findall(r"uses: (\S+)", file.read_text(encoding="utf-8")):
+            assert used.startswith("./") or re.search(r"@[0-9a-f]{40}$", used), used
+    dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    for image in re.findall(r"\S+/\S+:\d\S*|python:\S+", dockerfile):
+        assert re.search(r"@sha256:[0-9a-f]{64}$", image), image
+
+
+def test_workflows_never_hold_aws_keys() -> None:
+    for file in WORKFLOWS:
+        text = file.read_text(encoding="utf-8")
+        assert "AWS_" not in text
+        assert re.search(r"^permissions:\n  contents: read$", text, re.MULTILINE)

@@ -17,9 +17,10 @@ make demo     # plant waste in a mock AWS and scan it
 ```bash
 make image        # build the image
 make image-test   # scan the mock with it, on a read-only file system
+make image-scan   # look for known security holes that have a fix
 ```
 
-The image is 290 MB on disk (75 MB compressed), runs as user 10001 and writes only to `/data`,
+The image is 296 MB on disk (77 MB compressed), runs as user 10001 and writes only to `/data`,
 where the database lives.
 
 ## In Kubernetes
@@ -35,3 +36,11 @@ make kind-down    # delete the cluster and its data
 ```
 
 The cluster scans the mock only. Its nightly scan runs only while the computer and Docker are on.
+
+## On GitHub
+
+Every pull request and every push to `main` runs the code checks, builds and scans the image, and
+runs a scan in a fresh Kubernetes cluster ([ci.yml](.github/workflows/ci.yml)). A tag such as
+`v0.1.0` runs the same checks, then publishes the image to the GitHub Container Registry with a
+list of everything inside it ([release.yml](.github/workflows/release.yml)). GitHub holds no AWS
+keys.

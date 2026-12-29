@@ -3,7 +3,7 @@
 #   docker build -f deploy/Dockerfile -t spendsweep-mock:dev --target mock .
 ARG PYTHON=python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
-FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # Installs the locked packages. uv itself never reaches the final image.
 FROM ${PYTHON} AS build
@@ -21,6 +21,9 @@ RUN uv sync --locked --no-editable --no-install-package mypy --no-install-packag
     --no-install-package hypothesis --no-install-package shellcheck-py
 
 FROM ${PYTHON} AS base
+# Nothing is installed after this point, and old libraries inside pip have known security holes.
+RUN python -m pip uninstall --yes --root-user-action=ignore pip \
+    && rm -rf /usr/local/lib/python3.13/ensurepip
 RUN groupadd --gid 10001 app \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp app \
     && install -d -o 10001 -g 10001 /data
