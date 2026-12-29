@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% import "macros.html" as m with context %}
+{% set active = "settings" %}
+{% block title %}Settings{% endblock %}
+{% block main %}
+<h1>Settings</h1>
+<p>These come from your settings file. Change them there, then start the dashboard again.</p>
+<div class="two">
+  <section>
+    <h2>When something counts as waste</h2>
+    <dl>
+      {% set t = settings.thresholds %}
+      {% for name, value in [("Disk without a server", m.many(t.unattached_days, "day")), ("Stopped server", m.many(t.stopped_days, "day")), ("Leftover snapshot", m.many(t.snapshot_days, "day")), ("Idle server, watched for", m.many(t.idle_hours, "hour")), ("Idle server, CPU below", t.idle_cpu_percent ~ "%"), ("Idle server, network below", t.idle_network_mb_per_day ~ " MB a day"), ("NAT gateway without traffic", m.many(t.nat_hours, "hour")), ("Empty load balancer", m.many(t.lb_days, "day"))] %}
+      <div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>
+      {% endfor %}
+    </dl>
+  </section>
+  <section>
+    <h2>Limits for fixes</h2>
+    <dl>
+      <div><dt>Fixes a day, at most</dt><dd>{{ settings.fix.max_fixes_per_day }}</dd></div>
+      <div><dt>A scan is too old after</dt><dd>{{ m.many(settings.fix.max_scan_age_hours, "hour") }}</dd></div>
+      <div><dt>Backups are kept for</dt><dd>{{ m.many(settings.fix.keep_backups_days, "day") }}</dd></div>
+    </dl>
+    <h2>Where it looks</h2>
+    <dl>
+      <div><dt>Regions</dt><dd>{{ settings.regions | join(", ") }}</dd></div>
+      <div><dt>Lab mode</dt><dd>{{ settings.lab | value }}</dd></div>
+    </dl>
+  </section>
+</div>
+{% endblock %}

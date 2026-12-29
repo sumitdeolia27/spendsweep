@@ -13,9 +13,10 @@ make demo     # plant waste in a mock AWS and scan it
 make dashboard   # the same in the browser, at http://127.0.0.1:8787
 ```
 
-The dashboard shows the last scan: the total, the trend, and the evidence for each problem. Its fix
-button runs the same safety checks as `spendsweep fix`, shows the plan first, and then asks you to
-type the resource ID. Only your own computer can open it.
+The dashboard shows the last scan: the total, the trend, and the evidence for each problem. It can
+also start a new scan, which only reads from AWS, and it lists earlier fixes with their undo
+commands. Its fix button runs the same safety checks as `spendsweep fix`, shows the plan first, and
+then asks you to type the resource ID. Only your own computer can open it.
 
 ## In Docker
 

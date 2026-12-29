@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% import "macros.html" as m with context %}
+{% set active = "about" %}
+{% block title %}About{% endblock %}
+{% block main %}
+<h1>About SpendSweep</h1>
+<p>SpendSweep finds AWS resources that cost money and do nothing, prices them, and fixes them only after you approve.</p>
+<dl class="narrow">
+  <div><dt>Version</dt><dd>{{ version }}</dd></div>
+  <div><dt>Who can open this page</dt><dd>Only this computer</dd></div>
+  <div><dt>Scans</dt><dd>Only read from AWS</dd></div>
+</dl>
+{% endblock %}

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% import "macros.html" as m with context %}
+{% set active = "fixes" %}
+{% block title %}Fixes{% endblock %}
+{% block main %}
+<h1>Fixes</h1>
+{% if rows %}
+<ul class="history">
+{% for action, name, status in rows %}
+<li>
+  <span class="pill {{ {'Fixed': 'done', 'Undone': 'plain'}.get(status, 'wrong') }}">{{ status }}</span>
+  <div><strong>{{ name }}</strong><span class="id">{{ action.resource_id }}, {{ action.region }}, {{ action.created_at | when }}</span>
+  {% if status == "Fixed" %}<span>Undo: <code>spendsweep undo {{ action.id }} --apply</code></span>
+  {% elif action.reason %}<span>{{ action.reason }}</span>{% endif %}</div>
+</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>No fixes yet. Open a problem that says “Fix available” to start one.</p>
+<a class="button" href="/problems">All problems</a>
+{% endif %}
+{% endblock %}

@@ -1,8 +1,10 @@
 """The pages. Every POST needs the token, and only this computer's own names are answered."""
 
+import re
 import secrets
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -16,8 +18,10 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from starlette.exceptions import HTTPException as AnyHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from spendsweep import __version__
 from spendsweep.aws import SignInError
-from spendsweep.engine import Scan, problem_key, trend
+from spendsweep.config import Settings
+from spendsweep.engine import Scan, Total, add_up, problem_key, trend
 from spendsweep.fix.actions import UnfinishedError
 from spendsweep.fix.bench import Bench
 from spendsweep.fix.guard import RefusedError, UnclearError, choose_finding
@@ -28,9 +32,11 @@ from spendsweep.store import Store, StoreError, only_one_fixer
 from spendsweep.web.desk import Desk, Job
 
 type OpenBench = Callable[[Store, Callable[[str], None]], Bench]
+type RunScan = Callable[[Store], Scan]
 
 MAX_FORM_BYTES = 10_000
-TREND_SCANS = 30
+TREND_SCANS = 12
+SHOWN_ACTIONS = 100
 
 WHY = {
     "EBS-001": "No server uses this disk, but AWS bills for its full size every hour.",
@@ -47,6 +53,15 @@ BUTTONS = {
     Fix.TO_GP3: "Change the disk to gp3",
     Fix.RELEASE_EIP: "Release the address",
     Fix.STOP_INSTANCE: "Stop the server",
+}
+STATUS = {
+    "planned": "Not finished",
+    "backed_up": "Not finished",
+    "applied": "Not finished",
+    "verified": "Fixed",
+    "blocked": "Refused",
+    "failed": "Failed",
+    "undone": "Undone",
 }
 # The names of facts and measurements that do not read well by themselves
 LABELS = {
@@ -65,9 +80,9 @@ LABELS = {
     "throughput": "MiB/s",
 }
 HEADERS = {
-    # No scripts at all, nothing from other sites, and no other site may show us in a frame.
-    "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; "
-    "base-uri 'none'; frame-ancestors 'none'",
+    # No scripts, pictures and styles only from here, and no other site may show us in a frame.
+    "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; "
+    "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
@@ -122,7 +137,50 @@ def _share(usd: Decimal | None, most: Decimal) -> str:
     return "0" if not usd or not most else f"{max(usd / most * 100, Decimal(1)):.1f}"
 
 
-def create_app(database: Path, open_bench: OpenBench) -> FastAPI:
+@dataclass(frozen=True)
+class Chart:
+    """The trend line, in the units of its drawing."""
+
+    points: list[tuple[float, float, datetime, Total]]
+    top: Decimal
+    days: list[tuple[float, str]]
+
+
+WIDTH, HEIGHT = 420, 150  # the drawing area of the chart
+
+
+def _chart(points: list[tuple[datetime, Total]]) -> Chart | None:
+    """Only for drawing, so floats are fine here. The exact amounts stand next to the points."""
+    if len(points) < 2:
+        return None
+    peak = max(total.usd for _, total in points)
+    # The first round number above every point
+    size = Decimal(10) ** max(peak.adjusted(), 0) if peak else Decimal(1)
+    top = next(size * n for n in (1, 2, 4, 6, 8, 10, 20) if size * n >= peak)
+    step = WIDTH / (len(points) - 1)
+    drawn = [
+        (round(i * step, 1), round(HEIGHT * float(1 - total.usd / top), 1), at, total)
+        for i, (at, total) in enumerate(points)
+    ]
+    one_day = len({at.astimezone().date() for at, _ in points}) == 1
+    every = (len(drawn) + 4) // 5
+    days = [
+        (x, f"{at.astimezone():{'%H:%M' if one_day else '%d %b'}}")
+        for x, _, at, _ in drawn[::-1][::every]
+    ]
+    return Chart(drawn, top, days)
+
+
+def _plan(lines: list[str]) -> tuple[list[str], list[str]]:
+    """What the guards said, as what will change and what undo can do."""
+    sentences = re.split(r"(?<=[.]) ", " ".join(lines))
+    undo = [s for s in sentences if s.startswith(("Undo ", "THIS MAY BE IMPOSSIBLE TO UNDO"))]
+    return [s for s in sentences if s not in undo], undo
+
+
+def create_app(
+    database: Path, settings: Settings, open_bench: OpenBench, run_scan: RunScan
+) -> FastAPI:
     token = secrets.token_urlsafe(32)  # new at every start
     desk = Desk()
     pages = Environment(
@@ -131,7 +189,7 @@ def create_app(database: Path, open_bench: OpenBench) -> FastAPI:
     pages.filters.update(
         money=money, amount=amount, short=short_id, when=_when, label=_label, value=_value
     )
-    pages.globals.update(token=token, fix_labels=FIX_LABELS)
+    pages.globals.update(token=token, fix_labels=FIX_LABELS, version=__version__)
 
     async def posted(request: Request) -> Mapping[str, str]:
         """The form of a POST. Every POST passes here first, and without the token no further."""
@@ -188,21 +246,26 @@ def create_app(database: Path, open_bench: OpenBench) -> FastAPI:
             raise UnclearError("a newer scan was saved since; open the problem again")
         return scan, choose_finding(scan, asked.get("id", ""), asked.get("rule", ""))
 
-    @app.get("/")
-    def home() -> HTMLResponse:
+    def overview(name: str) -> HTMLResponse:
+        """The last scan: in short on the home page, in full on the page of all problems."""
         with Store(database) as store:
             scan = store.load_scan()
             if scan is None:
-                return page("empty.html")
+                return page("empty.html", active="home")
             points = trend(store.last_scans(scan.account_id, TREND_SCANS))
             first_seen = store.first_seen(scan.account_id)
             fixed = store.fixed_since(scan)
+        # What the fix buttons can still save. It uses the same sum as the total, so nothing
+        # is counted twice.
+        fixable = add_up(f for f in scan.findings if f.fix and problem_key(f) not in fixed)
         most = max((f.monthly_usd or Decimal(0) for f in scan.findings), default=Decimal(0))
-        peak = max((total.usd for _, total in points), default=Decimal(0))
         return page(
-            "home.html",
+            name,
             scan=scan,
             total=scan.total,
+            fixable=fixable,
+            fixable_share=_share(fixable.usd, scan.total.usd),
+            chart=_chart(points),
             rows=[
                 {
                     "finding": f,
@@ -213,12 +276,52 @@ def create_app(database: Path, open_bench: OpenBench) -> FastAPI:
                 for f in scan.findings
             ],
             fixed=len(fixed),
-            points=[(at, total, _share(total.usd, peak)) for at, total in points],
-            peak=peak,
             overlap=sum((f.monthly_usd or 0 for f in scan.findings if f.confidence != "low"), 0)
             != scan.total.usd,
             unknown=[(c, name, why) for c in scan.checks for name, why in c.unknown.items()],
         )
+
+    @app.get("/")
+    def home() -> HTMLResponse:
+        return overview("home.html")
+
+    @app.get("/problems")
+    def problems() -> HTMLResponse:
+        return overview("problems.html")
+
+    @app.get("/fixes")
+    def fixes() -> HTMLResponse:
+        with Store(database) as store:
+            scan = store.load_scan()
+            actions = store.last_actions(scan.account_id, SHOWN_ACTIONS) if scan else []
+        rows = [(action, BUTTONS[Fix(action.fix)], STATUS[action.status]) for action in actions]
+        return page("fixes.html", rows=rows)
+
+    @app.get("/settings")
+    def show_settings() -> HTMLResponse:
+        return page("settings.html", settings=settings)
+
+    @app.get("/about")
+    def about() -> HTMLResponse:
+        return page("about.html")
+
+    @app.post("/scan")
+    def scan_again() -> Response:
+        """Only reads from AWS, like `spendsweep scan`."""
+
+        def work(job: Job) -> None:
+            try:
+                with Store(database) as store:
+                    run_scan(store)
+            except EXPECTED as error:
+                job.result = _explain(error)
+                job.state = "failed"
+                return
+            job.state = "done"
+
+        if not desk.start(Job(title="Scan", kind="scan"), work):
+            return message("Not possible", "A fix or a scan is still running.", 409)
+        return RedirectResponse("/fix/progress", 303)
 
     @app.get("/problem")
     def problem(rule: str = "", region: str = "", id: str = "") -> HTMLResponse:
@@ -250,8 +353,14 @@ def create_app(database: Path, open_bench: OpenBench) -> FastAPI:
         except EXPECTED as error:
             return message("Not possible", f"{_explain(error)}. Nothing was changed.", 409)
         assert finding.fix is not None  # noqa: S101 - guard 1 made sure
+        changes, undo = _plan(lines)
         return page(
-            "plan.html", scan=scan, finding=finding, lines=lines, button=BUTTONS[finding.fix]
+            "plan.html",
+            scan=scan,
+            finding=finding,
+            changes=changes,
+            undo=undo,
+            button=BUTTONS[finding.fix],
         )
 
     @app.post("/fix/apply")
@@ -278,13 +387,11 @@ def create_app(database: Path, open_bench: OpenBench) -> FastAPI:
             job.state = "done" if action.status == "verified" else "failed"
 
         if not desk.start(Job(title="Fix", resource_id=asked.get("id", "")), work):
-            return message("Not possible", "Another fix is still running.", 409)
+            return message("Not possible", "A fix or a scan is still running.", 409)
         return RedirectResponse("/fix/progress", 303)
 
     @app.get("/fix/progress")
     def progress() -> Response:
-        if desk.job is None:
-            return RedirectResponse("/", 303)
         return page("progress.html", job=desk.job)
 
     return app

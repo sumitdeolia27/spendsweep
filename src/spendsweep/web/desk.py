@@ -1,4 +1,4 @@
-"""Runs a fix in the background, because a backup can take longer than a browser waits."""
+"""Runs a fix or a scan in the background, because it can take longer than a browser waits."""
 
 import threading
 from collections.abc import Callable
@@ -9,7 +9,8 @@ from typing import Literal
 @dataclass
 class Job:
     title: str
-    resource_id: str
+    resource_id: str = ""
+    kind: Literal["fix", "scan"] = "fix"
     lines: list[str] = field(default_factory=list)  # what the guards and the fix said
     state: Literal["running", "done", "refused", "failed"] = "running"
     result: str = ""
@@ -17,7 +18,7 @@ class Job:
 
 
 class Desk:
-    """One fix at a time. The newest one stays here so that its page can be opened again."""
+    """One job at a time. The newest one stays here so that its page can be opened again."""
 
     def __init__(self) -> None:
         self.job: Job | None = None
@@ -29,7 +30,7 @@ class Desk:
         return self.job is not None and self.job.state == "running"
 
     def start(self, job: Job, work: Callable[[Job], None]) -> bool:
-        """False when another fix is still running."""
+        """False when another job is still running."""
         with self._starting:
             if self.busy:
                 return False

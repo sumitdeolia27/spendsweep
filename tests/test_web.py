@@ -13,15 +13,21 @@ import pytest
 from fastapi.testclient import TestClient
 from moto import mock_aws
 
+from spendsweep.aws import SignInError
 from spendsweep.engine import CheckRun, Scan, trend
 from spendsweep.rules import ALL_RULES
 from spendsweep.rules.base import Finding, Fix
-from spendsweep.store import Store, StoreError, only_one_fixer
-from spendsweep.web.app import BUTTONS, WHY, create_app
+from spendsweep.store import SCHEMA, Store, StoreError, only_one_fixer
+from spendsweep.web.app import BUTTONS, STATUS, WHY, _chart, create_app
 from tests.fakes import REGION
 from tests.test_fix import ACCOUNT, World
 
 HOME = "http://127.0.0.1:8787"
+
+
+def words(page: str) -> str:
+    """What a person reads, without the tags."""
+    return " ".join(re.sub(r"<[^>]+>", " ", page).split())
 
 
 @dataclass
@@ -65,12 +71,22 @@ class _Bench:
         self.fixer(REGION).finish_earlier_actions(REGION)
 
 
+def _scan_into(world: World, store: Store) -> Scan:
+    world.store = store  # a database connection belongs to one thread
+    return world.scan("EBS-001")
+
+
 @pytest.fixture
 def site(tmp_path: Path) -> Iterator[Site]:
     database = tmp_path / "web.db"
     with mock_aws(), Store(database) as store:
         world = World(store)
-        app = create_app(database, lambda own, say: _Bench(world, own, say))  # type: ignore[arg-type,return-value]
+        app = create_app(
+            database,
+            world.settings,
+            lambda own, say: _Bench(world, own, say),  # type: ignore[arg-type,return-value]
+            lambda own: _scan_into(world, own),
+        )
         with TestClient(app, base_url=HOME) as web:
             yield Site(world, web, app)
 
@@ -78,7 +94,7 @@ def site(tmp_path: Path) -> Iterator[Site]:
 # Who may ask
 
 
-@pytest.mark.parametrize("path", ["/fix/check", "/fix/apply", "/problem", "/nothing"])
+@pytest.mark.parametrize("path", ["/fix/check", "/fix/apply", "/scan", "/problem", "/nothing"])
 @pytest.mark.parametrize("token", [None, "", "wrong", "é"])
 def test_post_without_the_token_is_refused(site: Site, path: str, token: str | None) -> None:
     disk = site.world.disk()
@@ -87,7 +103,7 @@ def test_post_without_the_token_is_refused(site: Site, path: str, token: str | N
     if token is not None:
         form["token"] = token
     status = site.web.post(path, data=form).status_code
-    assert status == 403 if path.startswith("/fix/") else status in (404, 405)
+    assert status == 403 if path in ("/fix/check", "/fix/apply", "/scan") else status in (404, 405)
     assert site.app.state.desk.job is None
     assert site.world.changes == []
 
@@ -107,7 +123,8 @@ def test_no_scripts_and_nothing_from_other_sites(site: Site) -> None:
     disk = site.world.disk()
     scan = site.world.scan("EBS-001")
     problem = f"/problem?rule=EBS-001&region={REGION}&id={disk}"
-    pages = [site.web.get("/"), site.web.get(problem)]
+    menu = ["/", "/problems", "/fixes", "/fix/progress", "/settings", "/about"]
+    pages = [site.web.get(path) for path in [*menu, problem]]
     pages.append(site.web.post("/fix/check", data=site.form(scan, disk)))
     for page in pages:
         assert page.status_code == 200
@@ -129,7 +146,7 @@ def test_too_big_form(site: Site) -> None:
 
 
 def test_no_scan_yet(site: Site) -> None:
-    assert "No scan saved yet" in site.web.get("/").text
+    assert "No scan yet" in site.web.get("/").text
     assert site.web.get("/problem").status_code == 404
 
 
@@ -139,7 +156,7 @@ def test_home_shows_total_and_problems(site: Site) -> None:
     text = site.web.get("/").text
     assert "$0.73" in text
     assert f"id={disk}" in text
-    assert "1 of 1 checks ran" in text
+    assert "1 of 1 checks ran" in words(text)
     assert ACCOUNT not in text
     page = site.web.get("/problem", params={"rule": "EBS-001", "region": REGION, "id": disk}).text
     assert disk in page
@@ -197,6 +214,22 @@ def test_names_from_aws_are_escaped_and_missing_prices_are_not_zero(site: Site) 
 def test_every_check_and_fix_has_its_words() -> None:
     assert {rule.id for rule in ALL_RULES} == WHY.keys()
     assert set(Fix) == BUTTONS.keys()
+    known = re.search(r"CREATE TABLE actions.*?status IN\s*\((.*?)\)", SCHEMA, re.DOTALL)
+    assert known
+    assert set(re.findall(r"\w+", known[1])) == STATUS.keys()
+
+
+def test_chart_fits_every_point(site: Site) -> None:
+    site.world.disk()
+    scan = site.world.scan("EBS-001")
+    for usd in ("0", "0.73", "7.3", "72.61", "100", "123456"):
+        points = [(scan.started_at, replace(scan.total, usd=Decimal(usd)))]
+        assert _chart(points) is None  # one point is no trend
+        chart = _chart(points * 12)
+        assert chart
+        assert chart.top >= Decimal(usd)
+        assert all(0 <= x <= 420 and 0 <= y <= 150 for x, y, _, _ in chart.points)
+        assert len(chart.days) <= 5
 
 
 def test_trend_uses_only_scans_that_can_be_compared(site: Site) -> None:
@@ -241,6 +274,8 @@ def test_fix_button_shows_the_plan_then_asks_then_fixes(site: Site) -> None:
     assert f"spendsweep undo {action_id} --apply" in text
 
     assert "1 fixed since this scan" in site.web.get("/").text
+    assert "0% of the waste can be fixed" in words(site.web.get("/").text)
+    assert f"spendsweep undo {action_id} --apply" in site.web.get("/fixes").text
     page = site.web.get("/problem", params={"rule": "EBS-001", "region": REGION, "id": disk}).text
     assert action_id in page
     assert "Check this fix" not in page
@@ -318,5 +353,31 @@ def test_unexpected_error_is_not_shown_as_running(site: Site) -> None:
     assert "Something unexpected went wrong" in text
 
 
-def test_progress_without_a_fix_goes_home(site: Site) -> None:
-    assert site.web.get("/fix/progress", follow_redirects=False).headers["location"] == "/"
+def test_progress_without_a_fix(site: Site) -> None:
+    assert "Nothing is running" in site.web.get("/fix/progress").text
+
+
+# The scan button
+
+
+def test_scan_button_saves_a_new_scan_and_changes_nothing(site: Site) -> None:
+    disk = site.world.disk()
+    form = {"token": site.app.state.token}
+    answer = site.web.post("/scan", data=form, follow_redirects=False)
+    assert (answer.status_code, answer.headers["location"]) == (303, "/fix/progress")
+    site.app.state.desk.thread.join(60)
+    assert "Scan finished" in site.web.get("/fix/progress").text
+    assert disk in site.web.get("/problems").text
+    assert site.world.changes == []
+
+
+def test_scan_button_says_why_it_failed(site: Site, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_keys(*_rules: str) -> Scan:
+        raise SignInError("no keys")
+
+    monkeypatch.setattr(site.world, "scan", no_keys)
+    site.web.post("/scan", data={"token": site.app.state.token})
+    site.app.state.desk.thread.join(60)
+    page = site.web.get("/fix/progress").text
+    assert "Not finished" in page
+    assert "Could not sign in to AWS: no keys" in page

@@ -1,93 +1,76 @@
 {% extends "base.html" %}
 {% import "macros.html" as m with context %}
-{% block context %}{{ m.context(scan) }}{% endblock %}
+{% set active = "home" %}
 {% block main %}
+{% set count = scan.findings | length %}
 {% set ran = scan.checks | length - scan.failed | length %}
-<section class="summary">
+<div class="bar-top">
+  <span class="account" title="The last four digits of the AWS account">**** {{ scan.account_id[-4:] }}</span>
+  <span>Scan: {{ scan.started_at | when }}</span>
+  {{ m.scan_button("Scan again") }}
+</div>
+<div class="hero">
   <div>
-    {% if scan.findings %}
-    <h1>{{ scan.findings | length }} problem{{ "" if scan.findings | length == 1 else "s" }}
-      waste{{ "s" if scan.findings | length == 1 }} {{ "up to " if total.upper_bound }}<span class="keep">${{ total.usd | money }}</span> a month</h1>
+    {% if count %}
+    <h1>{{ count }} problem{{ "" if count == 1 else "s" }} waste{{ "s" if count == 1 }} {{ "up to " if total.upper_bound }}<span class="keep">${{ total.usd | money }}</span> a month</h1>
     {% elif scan.failed %}
     <h1>No problems found, but not every check ran</h1>
     {% else %}
     <h1>No waste found</h1>
     {% endif %}
-    <p>{{ ran }} of {{ scan.checks | length }} checks ran in {{ scan.regions | join(", ") }}.
-      {% if total.unpriced %}{{ total.unpriced }} with an unknown price, not in the total.{% endif %}
-      {% if scan.lab %}Waiting times are shortened for the lab.{% endif %}</p>
-    {% if fixed %}
-    <p class="good">{{ fixed }} fixed since this scan. Scan again to see the new total.</p>
-    {% endif %}
+    {% if fixed %}<p class="good">{{ fixed }} fixed since this scan. Scan again to see the new total.</p>{% endif %}
+    {{ m.filters(rows) }}
   </div>
-  <figure class="trend">
-    <figcaption>Waste per month, by scan</figcaption>
-    {% if points | length > 1 %}
-    {% set step = 600 / [points | length, 8] | max %}
-    <div class="plot">
-      <span class="peak">${{ peak | money }}</span>
-      <svg viewBox="0 0 600 100" preserveAspectRatio="none" role="img"
-        aria-label="From ${{ points[0][1].usd | money }} to ${{ points[-1][1].usd | money }} a month over {{ points | length }} scans">
-        {% for at, sum, height in points %}
-        <g class="{{ 'now' if loop.last else 'past' }}">
-          <title>{{ at | when }}: ${{ sum.usd | money }}</title>
-          <rect class="reach" x="{{ (loop.index0 * step) | round(2) }}" y="0" width="{{ step | round(2) }}" height="100"/>
-          <rect x="{{ (loop.index0 * step) | round(2) }}" y="{{ 100 - height | float }}" width="{{ (step * 0.8) | round(2) }}" height="{{ height }}"/>
-        </g>
-        {% endfor %}
-      </svg>
-    </div>
-    <details>
-      <summary>{{ points | length }} scans that can be compared</summary>
-      <table class="plain">
-        <tr><th>Scan</th><th class="num">USD a month</th></tr>
-        {% for at, sum, _ in points | reverse %}
-        <tr><td>{{ at | when }}</td><td class="num">{{ sum.usd | money }}</td></tr>
-        {% endfor %}
-      </table>
-    </details>
+  {% if total.usd %}
+  <div class="ring">
+    <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="53" class="rail"/>{% if fixable.usd %}<circle cx="60" cy="60" r="53" pathLength="100" stroke-dasharray="{{ fixable_share }} 100" transform="rotate(-90 60 60)"/>{% endif %}</svg>
+    <p><strong>{{ fixable_share | float | round | int }}%</strong> of the waste can be fixed from here</p>
+  </div>
+  {% endif %}
+</div>
+
+{% if scan.failed %}{{ m.failed(scan) }}{% endif %}
+
+<div class="facts">
+  <section class="card trend">
+    <h2>Monthly waste trend</h2>
+    {% if chart %}
+    {% set last = chart.points[-1] %}
+    <svg viewBox="-52 -30 494 212" role="img" aria-label="From ${{ chart.points[0][3].usd | money }} to ${{ last[3].usd | money }} a month over {{ chart.points | length }} scans">
+      <defs><linearGradient id="under" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2563ff" stop-opacity=".28"/><stop offset="1" stop-color="#2563ff" stop-opacity=".03"/></linearGradient></defs>
+      {% for y, usd in [(0, chart.top), (75, chart.top / 2), (150, 0)] %}
+      <path class="grid" d="M0 {{ y }}H420"/><text class="scale" x="-14" y="{{ y + 4 }}">${{ usd | int if usd == usd | int else usd }}</text>
+      {% endfor %}
+      <path class="under" d="M0 150{% for x, y, _, _ in chart.points %}L{{ x }} {{ y }}{% endfor %}V150z"/>
+      <polyline points="{% for x, y, _, _ in chart.points %}{{ x }},{{ y }} {% endfor %}"/>
+      {% for x, day in chart.days %}<text class="day" x="{{ x }}" y="174">{{ day }}</text>{% endfor %}
+      {% for x, y, at, sum in chart.points %}
+      {% set tip = [[x, 36] | max, 402] | min %}
+      <g class="point{{ ' now' if loop.last }}"><title>{{ at | when }}: ${{ sum.usd | money }}</title>
+        <circle class="reach" cx="{{ x }}" cy="{{ y }}" r="17"/><circle cx="{{ x }}" cy="{{ y }}" r="4.500"/>
+        <g class="tip"><rect x="{{ tip - 36 }}" y="{{ y - 36 }}" width="72" height="25" rx="7"/><text x="{{ tip }}" y="{{ y - 19 }}">${{ sum.usd | money }}</text></g>
+      </g>
+      {% endfor %}
+    </svg>
     {% else %}
     <p class="quiet">The trend starts with the second scan that can be compared with this one.</p>
     {% endif %}
-  </figure>
-</section>
-
-{% if scan.failed %}
-<section class="notice bad">
-  <h2>{{ scan.failed | length }} check{{ "" if scan.failed | length == 1 else "s" }} failed, so there may be more waste</h2>
-  <ul>{% for c in scan.failed %}<li>{{ c.rule_id }} in {{ c.region }}: {{ c.error }}</li>{% endfor %}</ul>
-</section>
-{% endif %}
+  </section>
+  <section class="card"><span class="badge slate">{{ m.icon("check") }}</span><p><strong>{{ ran }} of {{ scan.checks | length }}</strong> checks ran</p></section>
+  <section class="card"><span class="badge green">{{ m.icon("money") }}</span><p>{{ "up to " if total.upper_bound }}<strong>${{ (total.usd * 12) | money }}</strong> a year, if nothing changes</p></section>
+  <section class="card wide tinted"><span class="badge blue">{{ m.icon("question") }}</span>
+    <p><strong>{{ unknown | length }}</strong> could not be judged{% if unknown %}: {% for c, name, why in unknown[:2] %}{{ name | short }} ({{ why }}){{ ", " if not loop.last }}{% endfor %}{% if unknown | length > 2 %} <a href="/problems#unknown">and {{ unknown | length - 2 }} more</a>{% endif %}{% endif %}</p></section>
+</div>
 
 {% if rows %}
-<section>
-  <h2>Where the money goes</h2>
-  <table class="ledger">
-    <thead><tr><th>Problem</th><th class="wide"><span class="hide">Share</span></th><th class="num">USD a month</th><th>Fix</th></tr></thead>
-    <tbody>
-    {% for row in rows %}
-    {% set f = row.finding %}
-    <tr{% if row.fixed %} class="fixed"{% endif %}>
-      <td class="what">
-        <a href="/problem?{{ {'rule': f.rule_id, 'region': f.region, 'id': f.resource_id} | urlencode }}">{{ f.title }}</a>
-        <span class="id">{{ f.resource_id | short }}{% if scan.regions | length > 1 %}, {{ f.region }}{% endif %}{% if f.confidence == "low" %}, not certain{% endif %}</span>
-      </td>
-      <td class="wide"><svg class="bar" aria-hidden="true"><rect width="{{ row.share }}%" height="100%" rx="3"/></svg></td>
-      <td class="num">{{ f | amount }}</td>
-      <td class="fix">{% if row.fixed %}<span class="good">Fixed</span>{% elif f.fix %}{{ fix_labels[f.fix] | capitalize }}{% else %}<span class="quiet">Report only</span>{% endif %}</td>
-    </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  {% if overlap %}<p class="quiet">Some problems share a disk. The total counts each disk once.</p>{% endif %}
-</section>
+<h2>Problem list</h2>
+{{ m.list(rows, scan) }}
 {% endif %}
-
-{% if unknown %}
-<section>
-  <h2>Could not be judged</h2>
-  <ul class="plain-list">{% for c, name, why in unknown %}<li><span class="id">{{ name | short }}</span> {{ why }}</li>{% endfor %}</ul>
-</section>
-{% endif %}
-<footer>Prices: {{ scan.price_source }}.{% for note in scan.notes %} {{ note }}{% endfor %}</footer>
+<footer>
+  <p>{{ m.icon("about") }}<span>{% if overlap %}Some problems share a disk. The total counts each disk once.{% endif %}
+  {% if total.unpriced %}{{ total.unpriced }} with an unknown price, not in the total.{% endif %}
+  {% if scan.lab %}Waiting times are shortened for the lab.{% endif %}
+  Prices: {{ scan.price_source }}.{% for note in scan.notes %} {{ note }}{% endfor %}</span></p>
+  <p>{{ m.icon("globe") }}<span>Region: {{ scan.regions | join(", ") }}</span></p>
+</footer>
 {% endblock %}

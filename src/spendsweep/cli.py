@@ -113,6 +113,28 @@ def _with_history(scan: Scan, store: Store) -> Scan:
     )
 
 
+def _scan_and_save(settings: Settings, regions: tuple[str, ...], aws: Aws, store: Store) -> Scan:
+    now = datetime.now(UTC)
+    scan_id = uuid.uuid4().hex[:12]
+    store.start_scan(scan_id, aws.account_id, now, settings.model_dump(mode="json"))
+    prices = _price_book(aws, store, now)
+    inventories = {name: AwsInventory(partial(aws.client, region=name), name) for name in regions}
+    checks, findings = run_checks(ALL_RULES, inventories, settings.thresholds, prices, now)
+    result = Scan(
+        account_id=aws.account_id,
+        regions=regions,
+        started_at=now,
+        checks=checks,
+        findings=findings,
+        price_source=prices.source,
+        lab=settings.lab,
+        id=scan_id,
+        notes=tuple(prices.notes),
+    )
+    store.finish_scan(result, datetime.now(UTC))
+    return result
+
+
 def _render(scan: Scan, output_format: Format) -> str:
     return as_json(scan) if output_format is Format.JSON else as_table(scan)
 
@@ -165,27 +187,7 @@ def scan(
     regions = tuple(dict.fromkeys(region or settings.regions))
     aws = _sign_in(regions[0], settings)
     with _store() as store:
-        now = datetime.now(UTC)
-        scan_id = uuid.uuid4().hex[:12]
-        store.start_scan(scan_id, aws.account_id, now, settings.model_dump(mode="json"))
-        prices = _price_book(aws, store, now)
-        inventories = {
-            name: AwsInventory(partial(aws.client, region=name), name) for name in regions
-        }
-        checks, findings = run_checks(ALL_RULES, inventories, settings.thresholds, prices, now)
-        result = Scan(
-            account_id=aws.account_id,
-            regions=regions,
-            started_at=now,
-            checks=checks,
-            findings=findings,
-            price_source=prices.source,
-            lab=settings.lab,
-            id=scan_id,
-            notes=tuple(prices.notes),
-        )
-        store.finish_scan(result, datetime.now(UTC))
-        result = _with_history(result, store)
+        result = _with_history(_scan_and_save(settings, regions, aws, store), store)
 
     text = _render(result, output_format)
     if output is None:
@@ -421,6 +423,11 @@ def backups_prune(apply: ApplyOption = False, config: ConfigOption = None) -> No
 # The dashboard
 
 
+def _scan_for_dashboard(settings: Settings, store: Store) -> Scan:
+    aws = Aws(settings.regions[0], settings.scanner_role_arn)
+    return _scan_and_save(settings, settings.regions, aws, store)
+
+
 @app.command()
 def serve(
     port: Annotated[int, typer.Option(min=1, max=65535)] = 8787,
@@ -434,7 +441,12 @@ def serve(
     settings = _settings(config)
     with _store():
         pass  # a database that cannot be used should stop us now, not on the first page
-    web = create_app(_database(), partial(_open_bench, settings))
+    web = create_app(
+        _database(),
+        settings,
+        partial(_open_bench, settings),
+        partial(_scan_for_dashboard, settings),
+    )
     with socket.socket() as door:
         door.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:

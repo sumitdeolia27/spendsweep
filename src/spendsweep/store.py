@@ -376,6 +376,11 @@ class Store:
         found = self._actions("a.id = ?", action_id)
         return found[0] if found else None
 
+    def last_actions(self, account_id: str, limit: int) -> list[Action]:
+        """Every attempt to fix something, the newest first."""
+        found = self._actions("s.account_id = ?", account_id)
+        return [action for action, _ in reversed(found[-limit:])]
+
     def unfinished_actions(self, account_id: str) -> list[Action]:
         """Fixes that a stopped program left halfway."""
         found = self._actions(
