@@ -3,13 +3,13 @@ name = "spendsweep"
 version = "0.1.0"
 description = "Finds AWS resources that cost money and do nothing, prices them, and fixes them only after approval."
 requires-python = "==3.13.*"
-dependencies = ["typer"]
+dependencies = ["boto3[crt]", "pydantic", "typer"]
 
 [project.scripts]
 spendsweep = "spendsweep.cli:app"
 
 [dependency-groups]
-dev = ["mypy", "pytest", "ruff", "shellcheck-py"]
+dev = ["hypothesis", "moto[ec2,server]", "mypy", "pytest", "ruff", "shellcheck-py"]
 
 [build-system]
 requires = ["hatchling"]
@@ -27,11 +27,15 @@ extend-exclude = ["*.md"]  # SPEC.md is copied as written
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]  # assert is how pytest works
+"tests/**" = ["S101", "S106"]  # pytest uses assert; the AWS keys are fake
 
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "scripts"]
+
+[[tool.mypy.overrides]]
+module = ["boto3.*", "botocore.*"]  # they ship no type information
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

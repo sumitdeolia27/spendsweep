@@ -1,0 +1,19 @@
+regions = ["ap-south-1"]
+allowed_account_ids = []        # fixes are refused until you add yours
+scanner_role_arn = ""           # empty: use the current sign-in
+fixer_role_arn = ""
+
+[thresholds]
+unattached_days = 7
+stopped_days = 30
+snapshot_days = 90
+idle_hours = 336                # 14 days
+idle_cpu_percent = 5
+idle_network_mb_per_day = 5
+nat_hours = 336
+lb_days = 7
+
+[fix]
+max_fixes_per_day = 5           # any 24 hours, per account
+max_scan_age_hours = 24
+keep_backups_days = 14

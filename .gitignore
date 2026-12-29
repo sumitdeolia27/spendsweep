@@ -13,6 +13,7 @@ __pycache__/
 dist/
 
 # SpendSweep data
+.mock/
 *.db
 *.db-shm
 *.db-wal

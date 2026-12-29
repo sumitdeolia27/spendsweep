@@ -1,0 +1,12 @@
+# For the mock and the lab only, where everything is just hours old.
+lab = true                      # makes the report say "lab thresholds"
+regions = ["ap-south-1"]
+allowed_account_ids = ["123456789012"]   # the mock's account
+
+[thresholds]
+unattached_days = 0             # 0 turns the age test off
+stopped_days = 0
+snapshot_days = 0
+idle_hours = 1
+nat_hours = 1
+lb_days = 0
