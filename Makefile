@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup check demo dashboard mock-up mock-down image image-test image-scan manifests kind-up kind-demo kind-test kind-down
+.PHONY: help setup check demo dashboard mock-up mock-down image image-test image-scan manifests kind-up kind-demo kind-test kind-down lab-up lab-status lab-report lab-down
 
 # --no-sync: use what `make setup` installed, so `check` never needs the network.
 RUN := uv run --no-sync
@@ -17,6 +17,10 @@ help:
 	@echo "make kind-demo   plant fresh waste in it and run the scan now"
 	@echo "make kind-test   check that a failed scan is not tried again"
 	@echo "make kind-down   delete the cluster and its data"
+	@echo "make lab-up      REAL AWS, costs money: show the plan and the cost, ask, then build"
+	@echo "make lab-status  list what the lab still has in AWS"
+	@echo "make lab-report  scan the lab and write docs/accuracy.md"
+	@echo "make lab-down    delete the lab and prove that nothing is left"
 
 setup:
 	uv sync --locked
@@ -52,3 +56,6 @@ manifests:
 
 kind-up kind-demo kind-test kind-down:
 	@bash scripts/kind.sh $(@:kind-%=%)
+
+lab-up lab-status lab-report lab-down:
+	@bash scripts/lab.sh $(@:lab-%=%)

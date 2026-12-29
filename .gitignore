@@ -24,3 +24,4 @@ dist/
 *.tfstate
 *.tfstate.*
 *.tfplan
+.lab/
