@@ -151,8 +151,10 @@ def _tags(raw: Iterable[Mapping[str, str]] | None) -> dict[str, str]:
 
 
 class AwsInventory:
-    def __init__(self, client: Callable[[str], Any], region: str) -> None:
+    def __init__(self, client: Callable[[str], Any], region: str, only: str | None = None) -> None:
+        """With `only`, volumes, instances and addresses hold just that one resource."""
         self._client = client
+        self._only = only
         self._region = region
         self._loaded: dict[str, Any] = {}
 
@@ -190,6 +192,7 @@ class AwsInventory:
                     throughput=raw.get("Throughput"),
                 )
                 for raw in self._pages("ec2", "describe_volumes", "Volumes")
+                if self._only in (None, raw["VolumeId"])
             ],
         )
 
@@ -231,6 +234,7 @@ class AwsInventory:
                 for group in self._pages("ec2", "describe_instances", "Reservations")
                 for raw in group["Instances"]
                 if raw["State"]["Name"] not in ("terminated", "shutting-down")
+                and self._only in (None, raw["InstanceId"])
             ],
         )
 
@@ -268,6 +272,7 @@ class AwsInventory:
                     instance_id=raw.get("InstanceId") or None,
                 )
                 for raw in self._client("ec2").describe_addresses()["Addresses"]
+                if self._only in (None, raw["AllocationId"])
             ],
         )
 

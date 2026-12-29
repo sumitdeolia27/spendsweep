@@ -1,6 +1,7 @@
 """Commands and exit codes, nothing else."""
 
 import os
+import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -18,6 +19,9 @@ from spendsweep import __version__
 from spendsweep.aws import Aws, SignInError
 from spendsweep.config import ConfigError, Settings, load_settings
 from spendsweep.engine import Scan, compare, run_checks
+from spendsweep.fix.actions import Changer, UnfinishedError
+from spendsweep.fix.guard import Account, Fixer, RefusedError, UnclearError, choose_finding
+from spendsweep.fix.undo import Backup, Undoer, check_account, find_backups, prune
 from spendsweep.inventory import AwsInventory, InventoryError
 from spendsweep.prices import (
     KNOWN_KEYS,
@@ -28,18 +32,21 @@ from spendsweep.prices import (
     live_prices,
     price_api_region,
 )
-from spendsweep.report import as_json, as_table
+from spendsweep.report import as_json, as_table, money
 from spendsweep.rules import ALL_RULES
-from spendsweep.store import Store, StoreError
+from spendsweep.store import Store, StoreError, only_one_fixer
 
 EXIT_TOO_MUCH_WASTE = 1
 EXIT_USAGE = 2
 EXIT_CHECKS_FAILED = 3
 EXIT_SIGN_IN = 4
+EXIT_REFUSED = 5
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 prices_app = typer.Typer(no_args_is_help=True, help="Show or refresh the prices.")
 app.add_typer(prices_app, name="prices")
+backups_app = typer.Typer(no_args_is_help=True, help="List or prune SpendSweep's own backups.")
+app.add_typer(backups_app, name="backups")
 
 
 class Format(StrEnum):
@@ -49,6 +56,7 @@ class Format(StrEnum):
 
 ConfigOption = Annotated[Path | None, typer.Option("--config", help="Settings file.")]
 FormatOption = Annotated[Format, typer.Option("--format")]
+ApplyOption = Annotated[bool, typer.Option("--apply", help="Really do it. Without this: dry run.")]
 
 
 def _stop(message: str, code: int) -> NoReturn:
@@ -63,19 +71,24 @@ def _settings(config: Path | None) -> Settings:
         _stop(str(error), EXIT_USAGE)
 
 
+def _database() -> Path:
+    return Path(os.environ.get("SPENDSWEEP_DB") or "spendsweep.db")
+
+
 @contextmanager
 def _store() -> Iterator[Store]:
     try:
-        store = Store(Path(os.environ.get("SPENDSWEEP_DB") or "spendsweep.db"))
+        store = Store(_database())
     except StoreError as error:
         _stop(str(error), EXIT_USAGE)
     with store:
         yield store
 
 
-def _sign_in(region: str, settings: Settings) -> Aws:
+def _sign_in(region: str, settings: Settings, *, to_fix: bool = False) -> Aws:
     try:
-        return Aws(region, settings.scanner_role_arn)
+        role = settings.fixer_role_arn if to_fix else settings.scanner_role_arn
+        return Aws(region, role)
     except SignInError as error:
         _stop(f"could not sign in to AWS: {error}", EXIT_SIGN_IN)
 
@@ -236,3 +249,197 @@ def prices_refresh(config: ConfigOption = None) -> None:
                     _stop(f"{region}: {error}", EXIT_CHECKS_FAILED)
                 store.save_price(region, key, usd, datetime.now(UTC))
                 typer.echo(f"{region:<12}  {key:<18}  {usd!s:>10}")
+
+
+# Fixing
+
+
+class _Bench:
+    """What `fix`, `undo` and `backups` need: the fixer role, the database and the settings."""
+
+    def __init__(self, config: Path | None, store: Store) -> None:
+        self.settings = _settings(config)
+        self.store = store
+        self.aws = _sign_in(self.settings.regions[0], self.settings, to_fix=True)
+        self.account = Account(self.aws.account_id, self.aws.arn)
+        self.prices = _price_book(self.aws, store, _now())
+
+    def changer(self, region: str) -> Changer:
+        return Changer(self.aws.client("ec2", region))
+
+    def fixer(self, region: str) -> Fixer:
+        client = partial(self.aws.client, region=region)
+        return Fixer(
+            account=self.account,
+            settings=self.settings,
+            store=self.store,
+            prices=self.prices,
+            changer=self.changer(region),
+            fresh_inventory=lambda only: AwsInventory(client, region, only),
+            clock=_now,
+            say=typer.echo,
+        )
+
+    def backups(self) -> list[tuple[str, Backup]]:
+        regions = {*self.settings.regions, *self.store.action_regions(self.account.id)}
+        return [
+            (region, backup)
+            for region in sorted(regions)
+            for backup in find_backups(
+                AwsInventory(partial(self.aws.client, region=region), region)
+            )
+        ]
+
+    def finish_earlier_actions(self) -> None:
+        for region in {a.region for a in self.store.unfinished_actions(self.account.id)}:
+            self.fixer(region).finish_earlier_actions(region)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@contextmanager
+def _guarded(*, apply: bool) -> Iterator[Store]:
+    """The database, the lock for real changes, and the exit code for a refusal."""
+    with _store() as store:
+        try:
+            if apply:
+                with only_one_fixer(_database()):
+                    yield store
+            else:
+                yield store
+        except RefusedError as error:
+            _stop(f"refused: {error}", EXIT_REFUSED)
+        except StoreError as error:
+            _stop(f"refused: {error}", EXIT_REFUSED)
+        except (InventoryError, UnfinishedError) as error:
+            _stop(str(error), EXIT_CHECKS_FAILED)
+        except sqlite3.Error as error:
+            _stop(
+                f"the database failed: {error}. If a change was running, look at the resource "
+                "in AWS and at `spendsweep backups list`",
+                EXIT_CHECKS_FAILED,
+            )
+        except UnclearError as error:
+            _stop(str(error), EXIT_USAGE)
+
+
+def _ask_for(resource_id: str) -> str:
+    try:
+        answer: str = typer.prompt(f"Type {resource_id} to go on", default="", show_default=False)
+    except typer.Abort:
+        return ""  # nobody is there to answer
+    return answer
+
+
+@app.command()
+def fix(
+    resource_id: Annotated[str, typer.Argument(help="The full ID, from `show --format json`.")],
+    rule: Annotated[str | None, typer.Option(help="Which check's fix, if two apply.")] = None,
+    apply: ApplyOption = False,
+    config: ConfigOption = None,
+) -> None:
+    """Fix one problem from the last scan. Only shows the plan unless you add --apply."""
+    with _guarded(apply=apply) as store:
+        bench = _Bench(config, store)
+        if apply:
+            bench.finish_earlier_actions()
+        last = store.load_scan(account_id=bench.account.id)
+        if last is None:
+            _stop("no scan saved for this account yet; run `spendsweep scan`", EXIT_USAGE)
+        finding = choose_finding(last, resource_id, rule)
+        fixer = bench.fixer(finding.region)
+        if not apply:
+            fixer.dry_run(last, finding)
+            typer.echo("Dry run: nothing was changed. Add --apply to do it.")
+            return
+        action = fixer.apply(last, finding, lambda: _ask_for(resource_id))
+    typer.echo(f"{action.status}: {action.reason or 'done and checked'}")
+    if action.status != "verified":
+        raise typer.Exit(EXIT_CHECKS_FAILED)
+    typer.echo(f"To undo: spendsweep undo {action.id} --apply")
+
+
+@app.command()
+def undo(
+    action_id: Annotated[str, typer.Argument(help="Printed by `fix --apply`.")],
+    apply: ApplyOption = False,
+    config: ConfigOption = None,
+) -> None:
+    """Undo one fix. Only shows the plan unless you add --apply."""
+    with _guarded(apply=apply) as store:
+        bench = _Bench(config, store)
+        if apply:
+            bench.finish_earlier_actions()
+        found = store.action(action_id)
+        if found is None:
+            _stop(f"no fix {action_id}", EXIT_USAGE)
+        action, account_id = found
+        undoer = Undoer(
+            account=bench.account,
+            settings=bench.settings,
+            store=store,
+            changer=bench.changer(action.region),
+            clock=_now,
+            say=typer.echo,
+        )
+        if not apply:
+            undoer.dry_run(action, account_id)
+            typer.echo("Dry run: nothing was changed. Add --apply to do it.")
+            return
+        restored = undoer.apply(action, account_id, lambda: _ask_for(action.resource_id))
+    typer.echo(f"undone: {restored} is back")
+
+
+@backups_app.command("list")
+def backups_list(config: ConfigOption = None) -> None:
+    """List the backups SpendSweep made, and what they cost."""
+    with _guarded(apply=False) as store:
+        bench = _Bench(config, store)
+        backups = bench.backups()
+        for region, backup in backups:
+            per_gb = bench.prices.get(region, "snapshot:gb")
+            size = backup.snapshot.size_gb
+            cost = "unknown" if per_gb is None else f"up to ${money(per_gb * size)} a month"
+            expires = backup.expires or "never (no readable date)"
+            typer.echo(
+                f"{backup.snapshot.id}  of {backup.source}  {size} GB  {region}  "
+                f"expires {expires}  {cost}"
+            )
+    if not backups:
+        typer.echo("No backups.")
+
+
+@backups_app.command("prune")
+def backups_prune(apply: ApplyOption = False, config: ConfigOption = None) -> None:
+    """Delete expired backups. Only lists them unless you add --apply."""
+    with _guarded(apply=apply) as store:
+        bench = _Bench(config, store)
+        check_account(bench.account, bench.settings)
+        today = _now().date()
+        expired = [(region, b) for region, b in bench.backups() if b.expired(today)]
+        if not expired:
+            typer.echo("No expired backups.")
+            return
+        for _, backup in expired:
+            typer.echo(f"{backup.snapshot.id}  of {backup.source}  expired {backup.expires}")
+        if apply and _ask_for(f"delete {len(expired)}") != f"delete {len(expired)}":
+            raise RefusedError("the typed text does not match")
+        problems = []
+        for region, backup in expired:
+            try:
+                prune(backup, bench.changer(region), today, dry_run=not apply)
+            except RefusedError as error:
+                problems.append(str(error))  # one stuck backup must not keep the others
+                continue
+            if apply:
+                typer.echo(f"deleted {backup.snapshot.id}")
+                action = store.action_with_backup(backup.snapshot.id)
+                if action:
+                    pruned = {**action.undo, "backup_pruned": True}
+                    store.update_action(replace(action, undo=pruned), _now())
+        if problems:
+            raise RefusedError("; ".join(problems))
+        if not apply:
+            typer.echo("Dry run: nothing was deleted. Add --apply to do it.")

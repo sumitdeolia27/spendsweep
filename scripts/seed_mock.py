@@ -1,5 +1,11 @@
-"""Plants waste and look-alikes in the mock AWS. Refuses to touch anything else."""
+"""Plants waste and look-alikes in the mock AWS. Refuses to touch anything else.
 
+seed_mock.py                    plant everything
+seed_mock.py --attach DISK      attach a disk to the busy server
+seed_mock.py --detach DISK      detach it again
+"""
+
+import argparse
 import os
 import sys
 from collections.abc import Callable
@@ -159,8 +165,35 @@ def seed(client: Callable[[str], Any]) -> dict[str, str]:
     return planted
 
 
+def attach(ec2: Any, volume_id: str) -> None:
+    named_busy = [{"Name": "tag:Name", "Values": ["busy"]}]
+    server = ec2.describe_instances(Filters=named_busy)["Reservations"][0]["Instances"][0]
+    ec2.attach_volume(VolumeId=volume_id, InstanceId=server["InstanceId"], Device="/dev/sdh")
+
+
+def detach(ec2: Any, volume_id: str) -> None:
+    disk = ec2.describe_volumes(VolumeIds=[volume_id])["Volumes"][0]
+    for place in disk["Attachments"]:  # the mock needs the server and the device as well
+        ec2.detach_volume(
+            VolumeId=volume_id, InstanceId=place["InstanceId"], Device=place["Device"]
+        )
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Plant waste in the mock AWS.")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--attach", metavar="DISK")
+    choice.add_argument("--detach", metavar="DISK")
+    wanted = parser.parse_args()
     client = partial(boto3.client, region_name=REGION, endpoint_url=mock_endpoint())
+    if wanted.attach:
+        attach(client("ec2"), wanted.attach)
+        print(f"attached {wanted.attach}")
+        return
+    if wanted.detach:
+        detach(client("ec2"), wanted.detach)
+        print(f"detached {wanted.detach}")
+        return
     for name, resource_id in seed(client).items():
         print(f"planted {name:<18} {resource_id}")
 

@@ -3,7 +3,9 @@
 from typing import Any
 
 import boto3
+import botocore.session
 from botocore.config import Config
+from botocore.credentials import RefreshableCredentials
 from botocore.exceptions import BotoCoreError, ClientError
 
 _CONFIG = Config(
@@ -23,7 +25,9 @@ class Aws:
             self._session = boto3.Session(region_name=region)
             if role_arn:
                 self._session = self._assume(role_arn, region)
-            self.account_id: str = self.client("sts", region).get_caller_identity()["Account"]
+            who = self.client("sts", region).get_caller_identity()
+            self.account_id: str = who["Account"]
+            self.arn: str = who["Arn"]
         except (BotoCoreError, ClientError) as error:
             raise SignInError(str(error)) from error
 
@@ -31,13 +35,20 @@ class Aws:
         return self._session.client(service, region_name=region, config=_CONFIG)
 
     def _assume(self, role_arn: str, region: str) -> boto3.Session:
-        answer = self.client("sts", region).assume_role(
-            RoleArn=role_arn, RoleSessionName="spendsweep"
+        """A session that renews itself: a backup can take longer than one sign-in lasts."""
+        sts = self.client("sts", region)
+
+        def sign_in() -> dict[str, str]:
+            keys = sts.assume_role(RoleArn=role_arn, RoleSessionName="spendsweep")["Credentials"]
+            return {
+                "access_key": keys["AccessKeyId"],
+                "secret_key": keys["SecretAccessKey"],
+                "token": keys["SessionToken"],
+                "expiry_time": keys["Expiration"].isoformat(),
+            }
+
+        session = botocore.session.get_session()
+        session._credentials = RefreshableCredentials.create_from_metadata(
+            metadata=sign_in(), refresh_using=sign_in, method="sts-assume-role"
         )
-        keys = answer["Credentials"]
-        return boto3.Session(
-            aws_access_key_id=keys["AccessKeyId"],
-            aws_secret_access_key=keys["SecretAccessKey"],
-            aws_session_token=keys["SessionToken"],
-            region_name=region,
-        )
+        return boto3.Session(botocore_session=session, region_name=region)

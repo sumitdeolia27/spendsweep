@@ -1,9 +1,11 @@
 """Every scan, in one SQLite file. Money is stored as whole micro-dollars."""
 
+import fcntl
 import json
 import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -89,13 +91,42 @@ class StoreError(Exception):
     """The database cannot be opened or was made by a newer SpendSweep."""
 
 
-def _text(when: datetime) -> str:
+def time_text(when: datetime) -> str:
     """Always UTC and always the same length, so that text sorts by time."""
     return when.astimezone(UTC).isoformat(timespec="microseconds")
 
 
 def _micro(usd: Decimal) -> int:
     return int((usd * 1_000_000).to_integral_value(ROUND_HALF_UP))
+
+
+@dataclass(frozen=True)
+class Action:
+    """One attempt to change something, including a refused one."""
+
+    id: str
+    scan_id: str
+    rule_id: str
+    region: str
+    resource_id: str
+    fix: str
+    status: str
+    actor: str
+    undo: Mapping[str, Any]  # what an undo needs, and how far the fix got
+    reason: str | None
+    created_at: datetime
+
+
+@contextmanager
+def only_one_fixer(database: Path) -> Iterator[None]:
+    """Two fixes at once could each take the other one for a stopped program."""
+    path = database.with_name(database.name + "-fix-lock")
+    try:
+        with path.open("w") as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # freed when the program ends
+            yield
+    except (BlockingIOError, PermissionError) as error:
+        raise StoreError(f"another fix is running (or {path} is not writable)") from error
 
 
 class Store:
@@ -150,7 +181,7 @@ class Store:
         self._db.execute(
             "INSERT INTO scans (id, account_id, started_at, status, config_json)"
             " VALUES (?, ?, ?, 'running', ?)",
-            (scan_id, account_id, _text(started_at), json.dumps(config)),
+            (scan_id, account_id, time_text(started_at), json.dumps(config)),
         )
 
     def finish_scan(self, scan: Scan, finished_at: datetime) -> None:
@@ -169,7 +200,7 @@ class Store:
                 "UPDATE scans SET finished_at = ?, status = ?, total_microusd = ?, unpriced = ?,"
                 " config_json = json_set(config_json, '$.report', json(?)) WHERE id = ?",
                 (
-                    _text(finished_at),
+                    time_text(finished_at),
                     scan.status,
                     _micro(total.usd),
                     total.unpriced,
@@ -199,7 +230,7 @@ class Store:
             self._update_lifecycle(scan)
 
     def _update_lifecycle(self, scan: Scan) -> None:
-        now = _text(scan.started_at)
+        now = time_text(scan.started_at)
         self._db.executemany(
             # A problem that comes back starts counting its open days again.
             "INSERT INTO lifecycle VALUES (?, ?, ?, ?, ?, ?, NULL)"
@@ -228,12 +259,13 @@ class Store:
                     (now, scan.account_id, *key),
                 )
 
-    def load_scan(self, scan_id: str | None = None) -> Scan | None:
+    def load_scan(self, scan_id: str | None = None, account_id: str | None = None) -> Scan | None:
         """A finished scan by ID, or the newest one."""
         row = self._db.execute(
             "SELECT * FROM scans WHERE finished_at IS NOT NULL AND (? IS NULL OR id = ?)"
+            " AND (? IS NULL OR account_id = ?)"
             " ORDER BY started_at DESC LIMIT 1",
-            (scan_id, scan_id),
+            (scan_id, scan_id, account_id, account_id),
         ).fetchone()
         return self._scan(row) if row else None
 
@@ -241,7 +273,7 @@ class Store:
         row = self._db.execute(
             "SELECT * FROM scans WHERE finished_at IS NOT NULL AND account_id = ?"
             " AND started_at < ? ORDER BY started_at DESC LIMIT 1",
-            (scan.account_id, _text(scan.started_at)),
+            (scan.account_id, time_text(scan.started_at)),
         ).fetchone()
         return self._scan(row) if row else None
 
@@ -280,12 +312,103 @@ class Store:
             notes=report["notes"],
         )
 
+    # Actions
+
+    def add_action(self, action: Action) -> None:
+        now = time_text(action.created_at)
+        self._db.execute(
+            "INSERT INTO actions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                action.id,
+                action.scan_id,
+                action.rule_id,
+                action.region,
+                action.resource_id,
+                action.fix,
+                action.status,
+                action.actor,
+                json.dumps(dict(action.undo)),
+                action.reason,
+                now,
+                now,
+            ),
+        )
+
+    def update_action(self, action: Action, now: datetime) -> None:
+        self._db.execute(
+            "UPDATE actions SET status = ?, undo_json = ?, reason = ?, updated_at = ? WHERE id = ?",
+            (
+                action.status,
+                json.dumps(dict(action.undo)),
+                action.reason,
+                time_text(now),
+                action.id,
+            ),
+        )
+
+    def action(self, action_id: str) -> tuple[Action, str] | None:
+        """The action and the account it belongs to."""
+        found = self._actions("a.id = ?", action_id)
+        return found[0] if found else None
+
+    def unfinished_actions(self, account_id: str) -> list[Action]:
+        """Fixes that a stopped program left halfway."""
+        found = self._actions(
+            "s.account_id = ? AND a.status IN ('planned', 'backed_up', 'applied')", account_id
+        )
+        return [action for action, _ in found]
+
+    def action_with_backup(self, snapshot_id: str) -> Action | None:
+        found = self._actions("json_extract(a.undo_json, '$.backup') = ?", snapshot_id)
+        return found[0][0] if found else None
+
+    def action_regions(self, account_id: str) -> set[str]:
+        """Where fixes were made, which may be outside the regions in the settings."""
+        return {action.region for action, _ in self._actions("s.account_id = ?", account_id)}
+
+    def fixes_since(self, account_id: str, since: datetime) -> int:
+        """Fixes that were sent to AWS. Refused attempts and undos do not count."""
+        return len(
+            self._actions(
+                "s.account_id = ? AND json_extract(a.undo_json, '$.sent_at') > ?",
+                account_id,
+                time_text(since),
+            )
+        )
+
+    def _actions(self, where: str, *values: str) -> list[tuple[Action, str]]:
+        rows = self._db.execute(
+            # S608: `where` is always a fixed text from this class.
+            "SELECT a.*, s.account_id FROM actions a JOIN scans s ON s.id = a.scan_id"  # noqa: S608
+            f" WHERE {where} ORDER BY a.created_at",
+            values,
+        )
+        return [
+            (
+                Action(
+                    id=r["id"],
+                    scan_id=r["scan_id"],
+                    rule_id=r["rule_id"],
+                    region=r["region"],
+                    resource_id=r["resource_id"],
+                    fix=r["fix"],
+                    status=r["status"],
+                    actor=r["actor"],
+                    undo=json.loads(r["undo_json"] or "{}"),
+                    reason=r["reason"],
+                    created_at=datetime.fromisoformat(r["created_at"]),
+                ),
+                r["account_id"],
+            )
+            for r in rows
+        ]
+
     # Prices
 
     def cached_price(self, region: str, key: str, newer_than: datetime) -> Decimal | None:
         row = self._db.execute(
             "SELECT usd FROM prices WHERE region = ? AND key = ? AND fetched_at > ?",
-            (region, key, _text(newer_than)),
+            (region, key, time_text(newer_than)),
         ).fetchone()
         return Decimal(row["usd"]) if row else None
 
@@ -293,7 +416,7 @@ class Store:
         self._db.execute(
             "INSERT INTO prices VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET"
             " usd = excluded.usd, fetched_at = excluded.fetched_at",
-            (region, key, str(usd), _text(now)),
+            (region, key, str(usd), time_text(now)),
         )
 
 

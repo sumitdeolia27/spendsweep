@@ -17,6 +17,7 @@ dist/
 *.db
 *.db-shm
 *.db-wal
+*.db-fix-lock
 
 # Terraform (.terraform.lock.hcl is committed on purpose)
 .terraform/
