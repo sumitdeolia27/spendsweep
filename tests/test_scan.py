@@ -115,7 +115,7 @@ def test_scan_only_reads(demo: Demo) -> None:
 
 def test_scanner_policy_allows_every_call(demo: Demo) -> None:
     spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
-    policy = json.loads(re.findall(r"```json\n(.*?)```", spec, re.DOTALL)[1])
+    policy = json.loads(spec.split("\nScanner:\n\n```json\n")[1].split("```")[0])
     allowed = {action.split(":")[1] for action in policy["Statement"][0]["Action"]}
     # AWS allows this one to everybody.
     assert demo.calls - allowed == {"GetCallerIdentity"}
