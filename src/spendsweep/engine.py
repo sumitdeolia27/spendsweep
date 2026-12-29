@@ -130,6 +130,26 @@ def compare(before: Scan, after: Scan) -> Change | None:
     )
 
 
+def trend(scans: Sequence[Scan]) -> list[tuple[datetime, Total]]:
+    """Waste over time, oldest first, up to the newest scan. `scans` starts with the newest.
+
+    Only scans that can be compared with the newest one count: same thresholds, and every check
+    that ran in the newest one ran there too. Other checks are left out of the sums, so a check
+    that failed never looks like a saving.
+    """
+    if not scans:
+        return []
+    newest = scans[0]
+    wanted = {(c.rule_id, c.region) for c in newest.checks if c.error is None}
+    points = []
+    for scan in reversed(scans):
+        ran = {(c.rule_id, c.region) for c in scan.checks if c.error is None}
+        if wanted and wanted <= ran and scan.lab == newest.lab:
+            same = [f for f in scan.findings if (f.rule_id, f.region) in wanted]
+            points.append((scan.started_at, add_up(same)))
+    return points
+
+
 def run_checks(
     rules: Iterable[Rule],
     inventories: Mapping[str, Inventory],

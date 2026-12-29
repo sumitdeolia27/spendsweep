@@ -1,0 +1,115 @@
+:root {
+  --paper: #f4f7f7; --sheet: #ffffff; --ink: #10242b; --soft: #4d6169; --line: #d3dddc;
+  --link: #0a5f70; --waste: #b57608; --bad: #a32a1c; --bad-soft: #fbeae7;
+  --good: #1f6b3a; --good-soft: #e6f3ea; --on-solid: #ffffff;
+  /* narrow signage faces, as on a meter or a bill; all of them ship with the system */
+  --sign: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Avenir Next", system-ui, sans-serif;
+  --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0f1d22; --sheet: #172a31; --ink: #e8efee; --soft: #a3b5b9; --line: #2d434b;
+    --link: #7accd9; --waste: #dda43c; --bad: #f0988b; --bad-soft: #3a211e;
+    --good: #83cf9c; --good-soft: #1a3324; --on-solid: #0f1d22;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.55 var(--text); }
+.top, main { max-width: 66rem; margin: 0 auto; padding: 0 1.5rem; }
+.top { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; align-items: baseline;
+  justify-content: space-between; padding-top: 1.25rem; }
+.brand { font: 600 1.2rem var(--sign); color: var(--ink); text-decoration: none; }
+.context, .quiet, footer { color: var(--soft); font-size: .9rem; }
+.context { margin: 0; }
+main { padding-top: 2.5rem; padding-bottom: 4rem; }
+section + section { margin-top: 3rem; }
+h1, h2, .price { font-family: var(--sign); text-wrap: balance; }
+h1 { font-size: clamp(2.1rem, 5.2vw, 3.6rem); line-height: 1.08; font-weight: 600; margin: 0 0 1rem;
+  letter-spacing: -.01em; }
+h2 { font-size: 1.3rem; font-weight: 600; margin: 0 0 .75rem; }
+p { max-width: 65ch; margin: 0 0 1rem; }
+a { color: var(--link); text-underline-offset: .18em; }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; border-radius: 2px; }
+code { font: .92em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere;
+  background: var(--sheet); border: 1px solid var(--line); border-radius: 4px; padding: .1em .35em; }
+.keep { white-space: nowrap; }
+.good { color: var(--good); font-weight: 600; }
+.hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.id { color: var(--soft); font-size: .88rem; overflow-wrap: anywhere; }
+
+.summary { display: grid; grid-template-columns: 1.5fr 1fr; gap: 3rem; align-items: end; }
+.trend { margin: 0; }
+.trend figcaption { font-weight: 600; font-size: .95rem; margin-bottom: .4rem; }
+.plot { position: relative; padding-top: 1.4rem; }
+.plot svg { display: block; width: 100%; height: 7rem; border-bottom: 1px solid var(--soft); }
+.plot rect { fill: var(--waste); }
+.plot .past { opacity: .45; }
+.plot g:hover { opacity: 1; }
+.plot .reach { fill: transparent; }
+.peak { position: absolute; top: 0; left: 0; font-size: .85rem; color: var(--soft); }
+details { font-size: .9rem; margin-top: .5rem; }
+summary { cursor: pointer; color: var(--soft); }
+
+table { border-collapse: collapse; width: 100%; }
+th { text-align: left; font-weight: 600; font-size: .88rem; color: var(--soft); }
+th.num { text-align: right; }
+.plain td, .plain th { padding: .25rem 0; }
+.ledger { background: var(--sheet); border-radius: 6px; }
+.ledger th, .ledger td { padding: .8rem 1rem; border-bottom: 1px solid var(--line);
+  vertical-align: middle; }
+.ledger tr:last-child td { border-bottom: 0; }
+.ledger a { display: block; font-weight: 600; }
+.ledger td.num { font-size: 1.05rem; }
+.ledger .wide { width: 32%; }
+.ledger .fix { white-space: nowrap; }
+.bar { display: block; width: 100%; height: .75rem; }
+.bar rect { fill: var(--waste); }
+.fixed .bar { opacity: .3; }
+.fixed .num { text-decoration: line-through; color: var(--soft); }
+
+.notice { border-radius: 6px; padding: 1rem 1.25rem; }
+.notice ul { margin: 0; padding-left: 1.2rem; }
+.bad { background: var(--bad-soft); color: var(--bad); }
+.good-box { background: var(--good-soft); }
+.plain-list { list-style: none; margin: 0; padding: 0; }
+footer { margin-top: 3rem; }
+
+.back { display: inline-block; margin-bottom: 1.5rem; }
+.full-id { color: var(--soft); overflow-wrap: anywhere; margin-bottom: 2rem; }
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; }
+.split section + section { margin-top: 0; }
+.price { font-size: 1.9rem; font-weight: 600; line-height: 1.2; }
+dl { margin: 0 0 2rem; }
+dl div { display: flex; justify-content: space-between; gap: 1.5rem; padding: .5rem 0;
+  border-bottom: 1px solid var(--line); }
+dt { color: var(--soft); }
+dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.steps { padding-left: 1.2rem; font-size: 1.1rem; max-width: 65ch; }
+.steps li { margin-bottom: .5rem; }
+
+button { font: 600 1rem var(--text); padding: .75rem 1.4rem; min-height: 2.9rem; border: 0;
+  border-radius: 6px; background: var(--link); color: var(--on-solid); cursor: pointer; }
+button:hover { filter: brightness(1.12); }
+button.danger { background: var(--bad); }
+form { margin: 1.5rem 0 .75rem; }
+.confirm { display: grid; gap: .75rem; justify-items: start; max-width: 34rem;
+  border-top: 1px solid var(--line); padding-top: 1.5rem; }
+.confirm input:not([type=hidden]) { width: 100%; padding: .7rem .8rem; color: var(--ink);
+  font: 1rem ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--sheet);
+  border: 1px solid var(--soft); border-radius: 6px; }
+
+@media (max-width: 44rem) {
+  .top, main { padding-left: 1.1rem; padding-right: 1.1rem; }
+  main { padding-top: 1.75rem; }
+  .summary, .split { grid-template-columns: 1fr; gap: 2rem; }
+  .ledger thead { display: none; }
+  .ledger tbody, .ledger tr, .ledger td { display: block; }
+  .ledger tr { display: grid; grid-template-columns: 1fr auto; gap: .15rem 1rem; padding: .9rem 1rem;
+    border-bottom: 1px solid var(--line); }
+  .ledger tr:last-child { border-bottom: 0; }
+  .ledger td { padding: 0; border: 0; }
+  .ledger .wide { grid-column: 1 / -1; grid-row: 2; width: auto; padding: .35rem 0; }
+  .ledger .fix { grid-column: 1 / -1; font-size: .9rem; }
+  button { width: 100%; }
+}

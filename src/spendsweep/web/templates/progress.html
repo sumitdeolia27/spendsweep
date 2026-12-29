@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block head %}{% if job.state == "running" %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block title %}{{ {"running": "Working", "done": "Fixed", "refused": "Refused", "failed": "Not finished"}[job.state] }}{% endblock %}
+{% block main %}
+<a class="back" href="/">All problems</a>
+<h1>{{ {"running": "Working on it", "done": "Fixed and checked", "refused": "Refused", "failed": "Not finished"}[job.state] }}</h1>
+<p class="full-id">{{ job.resource_id }}</p>
+<div role="status">
+{% if job.state == "running" %}
+<p>A backup of a big disk can take a long time. You can close this page, but keep <code>spendsweep serve</code> running.</p>
+{% elif job.state == "done" %}
+<p>AWS shows the change. To undo it, run this in the terminal:</p>
+<p><code>spendsweep undo {{ job.action_id }} --apply</code></p>
+{% else %}
+<p class="notice bad">{{ job.result }}</p>
+{% endif %}
+</div>
+{% if job.lines %}<ul class="steps">{% for line in job.lines %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+{% endblock %}

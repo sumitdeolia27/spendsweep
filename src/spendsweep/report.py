@@ -8,7 +8,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from spendsweep.engine import Change, Scan, problem_key
 from spendsweep.rules.base import Finding, Fix
 
-_FIX_LABELS = {
+FIX_LABELS = {
     Fix.DELETE_VOLUME: "back up, delete",
     Fix.TO_GP3: "change type",
     Fix.RELEASE_EIP: "release",
@@ -42,7 +42,7 @@ def _change_line(change: Change) -> str:
     )
 
 
-def _amount(finding: Finding) -> str:
+def amount(finding: Finding) -> str:
     if finding.monthly_usd is None:
         return "unknown"
     prefix = "up to " if finding.basis == "upper_bound" else ""
@@ -63,8 +63,8 @@ def as_table(scan: Scan) -> str:
                 f.rule_id,
                 short_id(f.resource_id),
                 f.title + (" (low confidence)" if f.confidence == "low" else ""),
-                _amount(f),
-                _FIX_LABELS[f.fix] if f.fix else "report only",
+                amount(f),
+                FIX_LABELS[f.fix] if f.fix else "report only",
             )
             for f in scan.findings
         )

@@ -1,10 +1,11 @@
 """Commands and exit codes, nothing else."""
 
 import os
+import socket
 import sqlite3
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -19,9 +20,10 @@ from spendsweep import __version__
 from spendsweep.aws import Aws, SignInError
 from spendsweep.config import ConfigError, Settings, load_settings
 from spendsweep.engine import Scan, compare, run_checks
-from spendsweep.fix.actions import Changer, UnfinishedError
-from spendsweep.fix.guard import Account, Fixer, RefusedError, UnclearError, choose_finding
-from spendsweep.fix.undo import Backup, Undoer, check_account, find_backups, prune
+from spendsweep.fix.actions import UnfinishedError
+from spendsweep.fix.bench import Bench
+from spendsweep.fix.guard import RefusedError, UnclearError, choose_finding
+from spendsweep.fix.undo import Undoer, check_account, prune
 from spendsweep.inventory import AwsInventory, InventoryError
 from spendsweep.prices import (
     KNOWN_KEYS,
@@ -85,10 +87,9 @@ def _store() -> Iterator[Store]:
         yield store
 
 
-def _sign_in(region: str, settings: Settings, *, to_fix: bool = False) -> Aws:
+def _sign_in(region: str, settings: Settings) -> Aws:
     try:
-        role = settings.fixer_role_arn if to_fix else settings.scanner_role_arn
-        return Aws(region, role)
+        return Aws(region, settings.scanner_role_arn)
     except SignInError as error:
         _stop(f"could not sign in to AWS: {error}", EXIT_SIGN_IN)
 
@@ -254,49 +255,21 @@ def prices_refresh(config: ConfigOption = None) -> None:
 # Fixing
 
 
-class _Bench:
-    """What `fix`, `undo` and `backups` need: the fixer role, the database and the settings."""
-
-    def __init__(self, config: Path | None, store: Store) -> None:
-        self.settings = _settings(config)
-        self.store = store
-        self.aws = _sign_in(self.settings.regions[0], self.settings, to_fix=True)
-        self.account = Account(self.aws.account_id, self.aws.arn)
-        self.prices = _price_book(self.aws, store, _now())
-
-    def changer(self, region: str) -> Changer:
-        return Changer(self.aws.client("ec2", region))
-
-    def fixer(self, region: str) -> Fixer:
-        client = partial(self.aws.client, region=region)
-        return Fixer(
-            account=self.account,
-            settings=self.settings,
-            store=self.store,
-            prices=self.prices,
-            changer=self.changer(region),
-            fresh_inventory=lambda only: AwsInventory(client, region, only),
-            clock=_now,
-            say=typer.echo,
-        )
-
-    def backups(self) -> list[tuple[str, Backup]]:
-        regions = {*self.settings.regions, *self.store.action_regions(self.account.id)}
-        return [
-            (region, backup)
-            for region in sorted(regions)
-            for backup in find_backups(
-                AwsInventory(partial(self.aws.client, region=region), region)
-            )
-        ]
-
-    def finish_earlier_actions(self) -> None:
-        for region in {a.region for a in self.store.unfinished_actions(self.account.id)}:
-            self.fixer(region).finish_earlier_actions(region)
-
-
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _open_bench(settings: Settings, store: Store, say: Callable[[str], None]) -> Bench:
+    aws = Aws(settings.regions[0], settings.fixer_role_arn)
+    return Bench(aws, settings, store, _price_book(aws, store, _now()), clock=_now, say=say)
+
+
+def _bench(config: Path | None, store: Store) -> Bench:
+    settings = _settings(config)
+    try:
+        return _open_bench(settings, store, typer.echo)
+    except SignInError as error:
+        _stop(f"could not sign in to AWS: {error}", EXIT_SIGN_IN)
 
 
 @contextmanager
@@ -342,7 +315,7 @@ def fix(
 ) -> None:
     """Fix one problem from the last scan. Only shows the plan unless you add --apply."""
     with _guarded(apply=apply) as store:
-        bench = _Bench(config, store)
+        bench = _bench(config, store)
         if apply:
             bench.finish_earlier_actions()
         last = store.load_scan(account_id=bench.account.id)
@@ -369,7 +342,7 @@ def undo(
 ) -> None:
     """Undo one fix. Only shows the plan unless you add --apply."""
     with _guarded(apply=apply) as store:
-        bench = _Bench(config, store)
+        bench = _bench(config, store)
         if apply:
             bench.finish_earlier_actions()
         found = store.action(action_id)
@@ -396,7 +369,7 @@ def undo(
 def backups_list(config: ConfigOption = None) -> None:
     """List the backups SpendSweep made, and what they cost."""
     with _guarded(apply=False) as store:
-        bench = _Bench(config, store)
+        bench = _bench(config, store)
         backups = bench.backups()
         for region, backup in backups:
             per_gb = bench.prices.get(region, "snapshot:gb")
@@ -415,7 +388,7 @@ def backups_list(config: ConfigOption = None) -> None:
 def backups_prune(apply: ApplyOption = False, config: ConfigOption = None) -> None:
     """Delete expired backups. Only lists them unless you add --apply."""
     with _guarded(apply=apply) as store:
-        bench = _Bench(config, store)
+        bench = _bench(config, store)
         check_account(bench.account, bench.settings)
         today = _now().date()
         expired = [(region, b) for region, b in bench.backups() if b.expired(today)]
@@ -443,3 +416,34 @@ def backups_prune(apply: ApplyOption = False, config: ConfigOption = None) -> No
             raise RefusedError("; ".join(problems))
         if not apply:
             typer.echo("Dry run: nothing was deleted. Add --apply to do it.")
+
+
+# The dashboard
+
+
+@app.command()
+def serve(
+    port: Annotated[int, typer.Option(min=1, max=65535)] = 8787,
+    config: ConfigOption = None,
+) -> None:
+    """Show the last scan in a browser. Only this computer can open it."""
+    import uvicorn  # here, because the other commands do not need a web server
+
+    from spendsweep.web.app import create_app
+
+    settings = _settings(config)
+    with _store():
+        pass  # a database that cannot be used should stop us now, not on the first page
+    web = create_app(_database(), partial(_open_bench, settings))
+    with socket.socket() as door:
+        door.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            door.bind(("127.0.0.1", port))
+        except OSError as error:
+            _stop(f"cannot use port {port}: {error.strerror}. Try --port", EXIT_USAGE)
+        typer.echo(f"Dashboard: http://127.0.0.1:{port}  (Ctrl+C stops it)")
+        server = uvicorn.Server(uvicorn.Config(web, log_level="warning", access_log=False))
+        with suppress(KeyboardInterrupt):  # the normal way to stop it
+            server.run(sockets=[door])
+    if web.state.desk.busy:
+        typer.echo("A fix was still running. The next fix finishes or reports it first.", err=True)

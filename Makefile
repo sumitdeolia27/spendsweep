@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup check demo mock-up mock-down image image-test image-scan manifests kind-up kind-demo kind-test kind-down
+.PHONY: help setup check demo dashboard mock-up mock-down image image-test image-scan manifests kind-up kind-demo kind-test kind-down
 
 # --no-sync: use what `make setup` installed, so `check` never needs the network.
 RUN := uv run --no-sync
@@ -8,6 +8,7 @@ help:
 	@echo "make setup   install the locked packages (needs the network)"
 	@echo "make check   format, lint, types, tests, shell scripts (no network)"
 	@echo "make demo    start a mock AWS, plant waste, scan it, stop the mock"
+	@echo "make dashboard   the same mock and waste, shown in the browser until Ctrl+C"
 	@echo "make mock-up / mock-down   keep the mock running to try commands by hand"
 	@echo "make image / image-test    build the Docker images / scan the mock with them"
 	@echo "make image-scan  look for known security holes in the image"
@@ -30,6 +31,9 @@ check:
 
 demo:
 	@bash scripts/mock.sh demo
+
+dashboard:
+	@bash scripts/mock.sh dashboard
 
 mock-up:
 	@bash scripts/mock.sh up

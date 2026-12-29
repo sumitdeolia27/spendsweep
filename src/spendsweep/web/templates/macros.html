@@ -1,0 +1,15 @@
+{% macro hidden(scan, finding) %}
+<input type="hidden" name="token" value="{{ token }}">
+<input type="hidden" name="scan" value="{{ scan.id }}">
+<input type="hidden" name="rule" value="{{ finding.rule_id }}">
+<input type="hidden" name="id" value="{{ finding.resource_id }}">
+{% endmacro %}
+
+{% macro context(scan) %}
+<p class="context">Account ending in {{ scan.account_id[-4:] }}, scanned {{ scan.started_at | when }}</p>
+{% endmacro %}
+
+{% macro cost(finding) %}
+{%- if finding.monthly_usd is none %}Unknown price
+{%- else %}{{ "up to " if finding.basis == "upper_bound" }}${{ finding.monthly_usd | money }}{% endif %}
+{%- endmacro %}

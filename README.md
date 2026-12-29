@@ -10,7 +10,12 @@ It costs nothing and never touches real AWS.
 ```bash
 make setup    # once: install the locked packages
 make demo     # plant waste in a mock AWS and scan it
+make dashboard   # the same in the browser, at http://127.0.0.1:8787
 ```
+
+The dashboard shows the last scan: the total, the trend, and the evidence for each problem. Its fix
+button runs the same safety checks as `spendsweep fix`, shows the plan first, and then asks you to
+type the resource ID. Only your own computer can open it.
 
 ## In Docker
 
@@ -20,7 +25,7 @@ make image-test   # scan the mock with it, on a read-only file system
 make image-scan   # look for known security holes that have a fix
 ```
 
-The image is 296 MB on disk (77 MB compressed), runs as user 10001 and writes only to `/data`,
+The image is 309 MB on disk (79 MB compressed), runs as user 10001 and writes only to `/data`,
 where the database lives.
 
 ## In Kubernetes

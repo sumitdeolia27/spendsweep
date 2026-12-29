@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% import "macros.html" as m with context %}
+{% block title %}{{ finding.title }}{% endblock %}
+{% block context %}{{ m.context(scan) }}{% endblock %}
+{% block main %}
+<a class="back" href="/">All problems</a>
+<h1>{{ finding.title }}</h1>
+<p class="full-id">{{ finding.resource_id }}</p>
+<div class="split">
+  <section>
+    <p class="price">{{ m.cost(finding) }}{% if finding.monthly_usd is not none %} a month{% endif %}</p>
+    <p>{{ why }}</p>
+    {% if finding.confidence != "high" %}<p>SpendSweep has {{ finding.confidence }} confidence in this one. Check it yourself first.</p>{% endif %}
+    {% if fixed %}
+    <div class="notice good-box">
+      <h2>Fixed</h2>
+      <p>To undo it, run this in the terminal:</p>
+      <code>spendsweep undo {{ fixed.id }} --apply</code>
+    </div>
+    {% elif finding.fix %}
+    <form method="post" action="/fix/check">
+      {{ m.hidden(scan, finding) }}
+      <button>Check this fix</button>
+    </form>
+    <p class="quiet">This only shows what would happen. Nothing changes yet.</p>
+    {% else %}
+    <p class="quiet">Report only: SpendSweep does not fix this problem. Decide in the AWS console.</p>
+    {% endif %}
+  </section>
+  <section>
+    <h2>Evidence</h2>
+    <dl>
+      <div><dt>Check</dt><dd>{{ finding.rule_id }}</dd></div>
+      <div><dt>Region</dt><dd>{{ finding.region }}</dd></div>
+      {% if first_seen %}<div><dt>First seen</dt><dd>{{ first_seen | when }}</dd></div>{% endif %}
+      {% for key, value in finding.measurements.items() %}<div><dt>{{ key | label }}</dt><dd>{{ value | value }}</dd></div>
+      {% endfor %}
+      {% for key, value in finding.facts.items() %}<div><dt>{{ key | label }}</dt><dd>{{ value | value }}</dd></div>
+      {% endfor %}
+    </dl>
+    {% if finding.savings | length > 1 %}
+    <h2>What is billed</h2>
+    <dl>{% for unit, usd in finding.savings.items() %}<div><dt>{{ unit }}</dt><dd>{% if usd is none %}unknown price{% else %}${{ usd | money }}{% endif %}</dd></div>{% endfor %}</dl>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

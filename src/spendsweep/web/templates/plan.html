@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% import "macros.html" as m with context %}
+{% block title %}Check the fix{% endblock %}
+{% block context %}{{ m.context(scan) }}{% endblock %}
+{% block main %}
+<a class="back" href="/problem?{{ {'rule': finding.rule_id, 'region': finding.region, 'id': finding.resource_id} | urlencode }}">{{ finding.title }}</a>
+<h1>This is what would happen</h1>
+<ul class="steps">{% for line in lines %}<li>{{ line }}</li>{% endfor %}</ul>
+<p>Every safety check passed, and nothing has changed yet. The checks run again before the change.</p>
+<form method="post" action="/fix/apply" class="confirm">
+  {{ m.hidden(scan, finding) }}
+  <label for="typed">To go on, type the full ID <code>{{ finding.resource_id }}</code></label>
+  <input id="typed" name="typed" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+  <button class="danger">{{ button }}</button>
+</form>
+{% endblock %}

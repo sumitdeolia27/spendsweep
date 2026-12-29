@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% import "macros.html" as m with context %}
+{% block context %}{{ m.context(scan) }}{% endblock %}
+{% block main %}
+{% set ran = scan.checks | length - scan.failed | length %}
+<section class="summary">
+  <div>
+    {% if scan.findings %}
+    <h1>{{ scan.findings | length }} problem{{ "" if scan.findings | length == 1 else "s" }}
+      waste{{ "s" if scan.findings | length == 1 }} {{ "up to " if total.upper_bound }}<span class="keep">${{ total.usd | money }}</span> a month</h1>
+    {% elif scan.failed %}
+    <h1>No problems found, but not every check ran</h1>
+    {% else %}
+    <h1>No waste found</h1>
+    {% endif %}
+    <p>{{ ran }} of {{ scan.checks | length }} checks ran in {{ scan.regions | join(", ") }}.
+      {% if total.unpriced %}{{ total.unpriced }} with an unknown price, not in the total.{% endif %}
+      {% if scan.lab %}Waiting times are shortened for the lab.{% endif %}</p>
+    {% if fixed %}
+    <p class="good">{{ fixed }} fixed since this scan. Scan again to see the new total.</p>
+    {% endif %}
+  </div>
+  <figure class="trend">
+    <figcaption>Waste per month, by scan</figcaption>
+    {% if points | length > 1 %}
+    {% set step = 600 / [points | length, 8] | max %}
+    <div class="plot">
+      <span class="peak">${{ peak | money }}</span>
+      <svg viewBox="0 0 600 100" preserveAspectRatio="none" role="img"
+        aria-label="From ${{ points[0][1].usd | money }} to ${{ points[-1][1].usd | money }} a month over {{ points | length }} scans">
+        {% for at, sum, height in points %}
+        <g class="{{ 'now' if loop.last else 'past' }}">
+          <title>{{ at | when }}: ${{ sum.usd | money }}</title>
+          <rect class="reach" x="{{ (loop.index0 * step) | round(2) }}" y="0" width="{{ step | round(2) }}" height="100"/>
+          <rect x="{{ (loop.index0 * step) | round(2) }}" y="{{ 100 - height | float }}" width="{{ (step * 0.8) | round(2) }}" height="{{ height }}"/>
+        </g>
+        {% endfor %}
+      </svg>
+    </div>
+    <details>
+      <summary>{{ points | length }} scans that can be compared</summary>
+      <table class="plain">
+        <tr><th>Scan</th><th class="num">USD a month</th></tr>
+        {% for at, sum, _ in points | reverse %}
+        <tr><td>{{ at | when }}</td><td class="num">{{ sum.usd | money }}</td></tr>
+        {% endfor %}
+      </table>
+    </details>
+    {% else %}
+    <p class="quiet">The trend starts with the second scan that can be compared with this one.</p>
+    {% endif %}
+  </figure>
+</section>
+
+{% if scan.failed %}
+<section class="notice bad">
+  <h2>{{ scan.failed | length }} check{{ "" if scan.failed | length == 1 else "s" }} failed, so there may be more waste</h2>
+  <ul>{% for c in scan.failed %}<li>{{ c.rule_id }} in {{ c.region }}: {{ c.error }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+{% if rows %}
+<section>
+  <h2>Where the money goes</h2>
+  <table class="ledger">
+    <thead><tr><th>Problem</th><th class="wide"><span class="hide">Share</span></th><th class="num">USD a month</th><th>Fix</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+    {% set f = row.finding %}
+    <tr{% if row.fixed %} class="fixed"{% endif %}>
+      <td class="what">
+        <a href="/problem?{{ {'rule': f.rule_id, 'region': f.region, 'id': f.resource_id} | urlencode }}">{{ f.title }}</a>
+        <span class="id">{{ f.resource_id | short }}{% if scan.regions | length > 1 %}, {{ f.region }}{% endif %}{% if f.confidence == "low" %}, not certain{% endif %}</span>
+      </td>
+      <td class="wide"><svg class="bar" aria-hidden="true"><rect width="{{ row.share }}%" height="100%" rx="3"/></svg></td>
+      <td class="num">{{ f | amount }}</td>
+      <td class="fix">{% if row.fixed %}<span class="good">Fixed</span>{% elif f.fix %}{{ fix_labels[f.fix] | capitalize }}{% else %}<span class="quiet">Report only</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if overlap %}<p class="quiet">Some problems share a disk. The total counts each disk once.</p>{% endif %}
+</section>
+{% endif %}
+
+{% if unknown %}
+<section>
+  <h2>Could not be judged</h2>
+  <ul class="plain-list">{% for c, name, why in unknown %}<li><span class="id">{{ name | short }}</span> {{ why }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+<footer>Prices: {{ scan.price_source }}.{% for note in scan.notes %} {{ note }}{% endfor %}</footer>
+{% endblock %}

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the mock AWS (moto) on this machine.
-# Usage: ./scripts/mock.sh up | down | demo
+# Usage: ./scripts/mock.sh up | down | demo | dashboard
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -79,8 +79,16 @@ case "${1:-}" in
     echo
     uv run --no-sync spendsweep scan
     ;;
+  dashboard)
+    start 5002
+    trap 'kill "$server" 2>/dev/null || true' EXIT
+    use_mock 5002 dashboard
+    uv run --no-sync python scripts/seed_mock.py >/dev/null
+    uv run --no-sync spendsweep scan >/dev/null
+    uv run --no-sync spendsweep serve
+    ;;
   *)
-    echo "usage: $0 up | down | demo" >&2
+    echo "usage: $0 up | down | demo | dashboard" >&2
     exit 2
     ;;
 esac

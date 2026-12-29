@@ -3,6 +3,7 @@
 import fcntl
 import json
 import sqlite3
+import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -117,9 +118,24 @@ class Action:
     created_at: datetime
 
 
+# A file lock only keeps other programs out, not another thread of this one (the dashboard).
+_fixing = threading.Lock()
+
+
 @contextmanager
 def only_one_fixer(database: Path) -> Iterator[None]:
     """Two fixes at once could each take the other one for a stopped program."""
+    if not _fixing.acquire(blocking=False):
+        raise StoreError("another fix is running")
+    try:
+        with _file_lock(database):
+            yield
+    finally:
+        _fixing.release()
+
+
+@contextmanager
+def _file_lock(database: Path) -> Iterator[None]:
     path = database.with_name(database.name + "-fix-lock")
     try:
         with path.open("w") as lock:
@@ -269,6 +285,15 @@ class Store:
         ).fetchone()
         return self._scan(row) if row else None
 
+    def last_scans(self, account_id: str, limit: int) -> list[Scan]:
+        """Finished scans, the newest first."""
+        rows = self._db.execute(
+            "SELECT * FROM scans WHERE finished_at IS NOT NULL AND account_id = ?"
+            " ORDER BY started_at DESC LIMIT ?",
+            (account_id, limit),
+        ).fetchall()
+        return [self._scan(row) for row in rows]
+
     def scan_before(self, scan: Scan) -> Scan | None:
         row = self._db.execute(
             "SELECT * FROM scans WHERE finished_at IS NOT NULL AND account_id = ?"
@@ -357,6 +382,11 @@ class Store:
             "s.account_id = ? AND a.status IN ('planned', 'backed_up', 'applied')", account_id
         )
         return [action for action, _ in found]
+
+    def fixed_since(self, scan: Scan) -> dict[ProblemKey, Action]:
+        """Fixes of this scan's problems that worked and were not undone."""
+        found = self._actions("a.scan_id = ? AND a.status = 'verified'", scan.id)
+        return {(a.rule_id, a.region, a.resource_id): a for a, _ in found}
 
     def action_with_backup(self, snapshot_id: str) -> Action | None:
         found = self._actions("json_extract(a.undo_json, '$.backup') = ?", snapshot_id)
