@@ -3,6 +3,7 @@
 import os
 import socket
 import sqlite3
+import sys
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -17,7 +18,7 @@ from typing import Annotated, NoReturn
 
 import typer
 
-from spendsweep import __version__
+from spendsweep import __version__, plan
 from spendsweep.aws import Aws, SignInError
 from spendsweep.config import ConfigError, Settings, load_settings
 from spendsweep.engine import Scan, compare, run_checks
@@ -241,6 +242,52 @@ def show(
         if saved is None:
             _stop(f"no scan {scan_id}" if scan_id else "no scan saved yet", EXIT_USAGE)
         typer.echo(_render(_with_history(saved, store), output_format), nl=False)
+
+
+@app.command("plan")
+def check_plan(
+    file: Annotated[
+        str, typer.Argument(metavar="FILE", help="What `terraform show -json` printed, or -.")
+    ],
+    output_format: FormatOption = Format.TABLE,
+    fail_over: Annotated[
+        Decimal | None,
+        typer.Option(
+            parser=_dollars,
+            metavar="USD",
+            help="Exit with 1 if it costs more than this extra a month.",
+        ),
+    ] = None,
+    require_tag: Annotated[
+        list[str] | None,
+        typer.Option(help="Every new resource needs this tag. Repeat it for more."),
+    ] = None,
+    allow_unpriced: Annotated[
+        bool, typer.Option("--allow-unpriced", help="Use --fail-over even if a price is unknown.")
+    ] = False,
+) -> None:
+    """Check a Terraform plan before anything is built. Needs no AWS sign-in."""
+    try:
+        data = sys.stdin.buffer.read() if file == "-" else Path(file).read_bytes()
+        result = plan.review(data, require_tag or (), built_in_prices())
+    except OSError as error:
+        _stop(f"cannot read {file}: {error.strerror}", EXIT_USAGE)
+    except plan.PlanError as error:
+        _stop(str(error), EXIT_USAGE)
+    table = output_format is Format.TABLE
+    typer.echo(plan.as_table(result) if table else plan.as_json(result), nl=False)
+    if fail_over is not None and result.may_cost_more and not allow_unpriced:
+        count = len(result.may_cost_more)
+        _stop(
+            f"the limit of ${money(fail_over)} cannot be checked: {count} "
+            f"resource{'' if count == 1 else 's'} without a full price. "
+            "Set what is missing in the code, or add --allow-unpriced",
+            EXIT_CHECKS_FAILED,
+        )
+    if fail_over is not None and result.total > fail_over:
+        _stop(f"more than the limit of ${money(fail_over)} a month", EXIT_TOO_MUCH_WASTE)
+    if result.problems:
+        raise typer.Exit(EXIT_TOO_MUCH_WASTE)
 
 
 @prices_app.command("show")

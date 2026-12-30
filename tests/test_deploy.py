@@ -31,7 +31,7 @@ def test_secret_example_has_no_real_values_and_is_not_applied() -> None:
 
 def test_actions_and_images_are_pinned() -> None:
     assert WORKFLOWS
-    for file in WORKFLOWS:
+    for file in [*WORKFLOWS, ROOT / "action.yml"]:
         for used in re.findall(r"uses: (\S+)", file.read_text(encoding="utf-8")):
             assert used.startswith("./") or re.search(r"@[0-9a-f]{40}$", used), used
     dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")

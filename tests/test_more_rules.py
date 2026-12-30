@@ -217,7 +217,7 @@ def test_no_stop_when_instance_store_is_present_or_unknown(answer: bool | None) 
         replace(SERVER, linux=False),
         replace(SERVER, shared_tenancy=False),
         replace(SERVER, spot=True),
-        replace(SERVER, type="m7i.large"),
+        replace(SERVER, type="z9.huge"),
     ],
 )
 def test_no_price_is_better_than_a_wrong_one(server: Instance) -> None:

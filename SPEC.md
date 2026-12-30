@@ -350,6 +350,9 @@ spendsweep fix RESOURCE_ID [--rule ID] [--apply]
 spendsweep undo ACTION_ID [--apply]
 spendsweep backups list | prune [--apply]
 spendsweep prices show | refresh
+spendsweep plan FILE [--fail-over USD] [--require-tag NAME ...]
+                [--allow-unpriced] [--format table|json]
+                                          check a Terraform plan (section 13.1)
 spendsweep serve [--port 8787]            dashboard on 127.0.0.1 only
 ```
 
@@ -358,9 +361,9 @@ spendsweep serve [--port 8787]            dashboard on 127.0.0.1 only
 | Exit code | Meaning |
 |---|---|
 | 0 | Finished |
-| 1 | Waste is above `--fail-over` |
+| 1 | Waste is above `--fail-over`, or `plan` found a problem |
 | 2 | Wrong command or settings |
-| 3 | Some checks failed (this wins over 1) |
+| 3 | Some checks failed, or `plan --fail-over` met a price it does not know (this wins over 1) |
 | 4 | AWS sign-in failed |
 | 5 | A guard refused the fix |
 
@@ -430,6 +433,7 @@ spendsweep/
 │   ├── inventory.py    read-only AWS calls into plain records
 │   ├── rules/          one file per check; no boto3
 │   ├── prices.py       price book, cache, built-in list
+│   ├── plan.py         checks a Terraform plan
 │   ├── engine.py       runs checks, removes overlaps, totals
 │   ├── store.py        SQLite
 │   ├── report.py       table and JSON
@@ -442,6 +446,8 @@ spendsweep/
 ├── deploy/             Dockerfile, k8s/
 ├── infra/              roles/, lab/, oidc/ (Terraform)
 ├── docs/               decisions/, runbook.md, accuracy.md, queries.sql
+├── examples/terraform/ what the plan check looks at on GitHub
+├── action.yml          the plan check as a GitHub Action
 └── .github/workflows/
 ```
 
@@ -625,20 +631,62 @@ The Mumbai prices in section 5.2 were first collected from other sites: [ZenoClo
 
 ## 13. Upgrades after version 1
 
-Do them in this order. Each is a small release with its own tests.
+Do them in this order. Each is a release with its own tests.
 
 | # | Upgrade | What it adds | Size |
 |---|---|---|---|
-| 1 | **gp3a advisor** | Finds big, mostly empty gp3 disks that would be cheaper as the new `gp3a` type | Small |
-| 2 | **Off-hours schedule** | Stops tagged test servers at night and on weekends. Running 12 hours on 5 days is 60 of 168 hours, so compute falls by 64%. | Small |
-| 3 | **Azure** | A second cloud behind the same interface: unattached disks, unused public IPs, VMs that are stopped but not deallocated (those still bill). [Azure for Students](https://azure.microsoft.com/en-us/free/students) gives $100 with no card. | Large |
-| 4 | **Smaller sizes** | Suggests a smaller server from CPU and memory history, and measures how often it agrees with Compute Optimizer | Medium |
-| 5 | **Kubernetes waste** | Compares CPU and memory requested with what pods use, per namespace | Medium |
-| 6 | **MCP server** | Lets an AI assistant ask "what am I wasting?" with read-only tools. Fixes stay in the command line. | Small |
-| 7 | **Stop waste before it ships** | A CI check that reads a Terraform plan and fails on gp2 disks, untagged resources or a cost jump | Medium |
-| 8 | **Many accounts and trends** | One scanner role per account through AWS Organizations, PostgreSQL, Grafana charts, and savings checked against the real bill | Large |
+| 1 | **Stop waste before it ships** | Reads a Terraform plan on GitHub and fails on gp2 disks, untagged resources or a cost jump. Section 13.1. | Medium |
+| 2 | **Azure** | A second cloud behind the same interface: unattached disks, unused public IPs, VMs that are stopped but not deallocated (those still bill). [Azure for Students](https://azure.microsoft.com/en-us/free/students) gives $100 with no card. | Large |
+| 3 | **Smaller sizes** | Suggests a smaller server from CPU and memory history, and measures how often it agrees with Compute Optimizer | Medium |
+| 4 | **Kubernetes waste** | Compares CPU and memory requested with what pods use, per namespace | Medium |
+| 5 | **Many accounts and trends** | One scanner role per account through AWS Organizations, PostgreSQL, Grafana charts, and savings checked against the real bill | Large |
 
-**Notes for upgrade 1.** `gp3a` bills for data stored, but it includes no free IOPS or throughput. In Mumbai the speed gp3 includes for free costs $22.80 a month on `gp3a`, the same as 250 GB of gp3 storage. So `gp3a` wins only when more than about 250 GB is empty, or the disk is very large. Read stored data from `VolumeConsumedBytes`. Mumbai rates: $0.0912 per GB for the first 500 GB stored, then $0.0684. Test values: 1,000 GB holding 350 GB, $91.20 → $54.72; 200 GB holding 90 GB, $18.24 → $31.01, so no finding; 500 GB holding 250 GB, equal, so no finding. Report only.
+Later, in any order:
+
+| Upgrade | What it adds | Size |
+|---|---|---|
+| **gp3a advisor** | Finds big, mostly empty gp3 disks that would be cheaper as the new `gp3a` type | Small |
+| **Off-hours schedule** | Stops tagged test servers at night and on weekends. Running 12 hours on 5 days is 60 of 168 hours, so compute falls by 64%. | Small |
+| **MCP server** | Lets an AI assistant ask "what am I wasting?" with read-only tools. Fixes stay in the command line. | Small |
+
+**Notes for the gp3a advisor.** `gp3a` bills for data stored, but it includes no free IOPS or throughput. In Mumbai the speed gp3 includes for free costs $22.80 a month on `gp3a`, the same as 250 GB of gp3 storage. So `gp3a` wins only when more than about 250 GB is empty, or the disk is very large. Read stored data from `VolumeConsumedBytes`. Mumbai rates: $0.0912 per GB for the first 500 GB stored, then $0.0684. Test values: 1,000 GB holding 350 GB, $91.20 → $54.72; 200 GB holding 90 GB, $18.24 → $31.01, so no finding; 500 GB holding 250 GB, equal, so no finding. Report only.
+
+### 13.1 Stop waste before it ships
+
+`spendsweep plan FILE` reads what `terraform show -json` prints, from a file or from standard input (`-`). It never contacts AWS and needs no sign-in, so it also runs on a pull request from a stranger. It prints addresses and types from the plan, never other values: a plan can hold secrets.
+
+**What it looks at.** Only what the plan would make worse. A problem that is already there before the plan is left to `scan`.
+
+| ID | Problem | Rule |
+|---|---|---|
+| PLAN-001 | gp2 disk, cheaper as gp3 | The same sum as EBS-002, so a 200 GB gp2 disk is not a problem. Covers `aws_ebs_volume` and the disks inside `aws_instance`. An `aws_ebs_volume` without a type counts as gp2, because that is what AWS makes. `spendsweep-ignore=true` skips it. |
+| PLAN-002 | Tags missing | Without `--require-tag`: no tag at all. With it: any of the named tags is missing or empty. Tags from the provider's `default_tags` count. Only resources that can have tags. |
+
+**The cost change** is what the plan adds a month, minus what it takes away.
+
+| Resource | Price |
+|---|---|
+| `aws_ebs_volume` | The disk |
+| `aws_instance` | The server for 730 hours with Linux and shared hardware, its disks, and a public address when `associate_public_ip_address` is true |
+| `aws_eip` | One IPv4 address, used or not |
+| `aws_nat_gateway` | The hours of a zonal gateway |
+| `aws_lb` | The hours of an application load balancer |
+
+- Resource types that are free, such as a VPC or a role, are on a list in `plan.py`. Every other type is "not priced", and is named in the report.
+- A price that depends on something the plan does not show is unknown, never 0. Example: a server without `volume_size` and `volume_type` in `root_block_device` gets them from its image.
+- `--fail-over USD` fails when the cost rises by more than this. If anything that is added has an unknown price, the limit cannot be checked, so the exit code is 3. `--allow-unpriced` accepts that. Something that only goes away cannot raise the cost.
+- Not counted, and the report says so: traffic, requests, public addresses that AWS assigns itself, and extra disks in a server's image.
+- Prices come from the built-in list, which covers Mumbai only. In other regions the price is unknown.
+
+**Server prices.** The built-in list now has the 901 server types that Mumbai offers with Linux. They come from the file behind [AWS's own price page](https://aws.amazon.com/ec2/pricing/on-demand/), dated 29 December 2026. `scan` uses them too, when the price list cannot be reached.
+
+**On GitHub.** `action.yml` runs the command and copies the report into the summary of the run. The check turns a pull request red. Only a branch rule on `main` can block the merge button.
+
+**Done when**
+- On a saved plan that Terraform itself wrote, it finds the planted gp2 disks and untagged resources, not the look-alikes, and the cost change is exact.
+- An unfinished plan, a binary plan file and a file that is not a plan each exit 2 and say what to do.
+- With `--fail-over`, one unknown price gives exit 3, and `--allow-unpriced` lets it pass.
+- GitHub runs the action on `examples/terraform` twice: the careful version passes and the wasteful one fails.
 
 ---
 

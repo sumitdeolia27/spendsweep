@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0, 30 December 2026
+
+- `spendsweep plan` checks a Terraform plan before anything is built: gp2 disks, missing tags, and
+  how much more it costs a month. It needs no AWS sign-in.
+- The same check as a GitHub Action, for a red or green mark on a pull request.
+- The built-in prices now include every Linux server type in Mumbai. A scan uses them too when the
+  AWS price list cannot be reached.
+
 ## 1.0.0, 30 December 2026
 
 - The accuracy is measured on real AWS: 6 of 6 planted problems found, 0 of 5 look-alikes flagged.

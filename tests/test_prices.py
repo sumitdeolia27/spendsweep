@@ -118,7 +118,7 @@ def test_unreachable_price_list_is_asked_once_and_reported() -> None:
 def test_unclear_answer_falls_back_with_a_note() -> None:
     prices = live_prices(lambda _region: FakePricing([]), FakeCache(), NOW)
     assert prices.get(REGION, "nat:hour") == Decimal("0.056")
-    assert prices.get(REGION, "ec2:m7i.large:hour") is None
+    assert prices.get(REGION, "ec2:z9.huge:hour") is None
     assert len(prices.notes) == 2
 
 

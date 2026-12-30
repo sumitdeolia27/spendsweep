@@ -1,0 +1,30 @@
+name: SpendSweep plan check
+description: Fails when a Terraform plan adds avoidable cost, untagged resources or a cost jump. Needs no AWS sign-in.
+
+inputs:
+  plan:
+    description: File with what `terraform show -json tfplan` printed
+    required: true
+  fail-over:
+    description: Fail if the plan costs more than this many extra dollars a month
+    default: ""
+  require-tags:
+    description: Tags that every new resource needs, separated by spaces
+    default: ""
+  allow-unpriced:
+    description: Use fail-over even if a price is unknown ("true" or "false")
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: 0.14.0
+    - shell: bash
+      env:
+        PLAN: ${{ inputs.plan }}
+        FAIL_OVER: ${{ inputs.fail-over }}
+        REQUIRE_TAGS: ${{ inputs.require-tags }}
+        ALLOW_UNPRICED: ${{ inputs.allow-unpriced }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/plan-check.sh"

@@ -5,6 +5,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
+from functools import cache
+from importlib.resources import files
 from typing import Any, Protocol
 
 from spendsweep.inventory import InventoryError, call_aws
@@ -98,8 +100,19 @@ class PriceBook:
         return cost
 
 
+@cache
+def _servers() -> Mapping[str, Decimal]:
+    """Linux servers in Mumbai, by key. SPEC.md section 13.1 says where they come from."""
+    text = (files("spendsweep") / "server_prices.json").read_text(encoding="utf-8")
+    prices = json.loads(text)["usd_per_hour"]
+    return {f"ec2:{kind}:hour": Decimal(usd) for kind, usd in prices.items()}
+
+
 def _built_in(region: str, key: str) -> Decimal | None:
-    return BUILT_IN.get(region, {}).get(key)
+    listed = BUILT_IN.get(region, {}).get(key)
+    if listed is None and region == "ap-south-1" and key.startswith("ec2:"):
+        return _servers().get(key)
+    return listed
 
 
 def built_in_prices() -> PriceBook:

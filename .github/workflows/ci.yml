@@ -33,6 +33,45 @@ jobs:
       - run: make setup
       - run: make check
 
+  plan:
+    name: Terraform plan check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Terraform
+        run: |
+          bash scripts/install-aws.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Plan the example twice
+        working-directory: examples/terraform
+        run: |
+          terraform init -input=false -lockfile=readonly
+          for wasteful in false true; do
+            terraform plan -input=false -var "wasteful=$wasteful" -out=tfplan
+            terraform show -json tfplan > "$RUNNER_TEMP/wasteful-$wasteful.json"
+          done
+      - name: The careful version must pass
+        uses: ./
+        with:
+          plan: ${{ runner.temp }}/wasteful-false.json
+          fail-over: 50
+          require-tags: project
+      - name: The wasteful version must fail
+        id: wasteful
+        continue-on-error: true
+        uses: ./
+        with:
+          plan: ${{ runner.temp }}/wasteful-true.json
+          fail-over: 50
+          require-tags: project
+      - name: Did it fail?
+        env:
+          OUTCOME: ${{ steps.wasteful.outcome }}
+        run: test "$OUTCOME" = failure
+
   image:
     name: Image and cluster
     runs-on: ubuntu-24.04

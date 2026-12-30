@@ -47,6 +47,29 @@ plants waste in the mock, scans it, and ends like this:
 | NAT gateway with no traffic | report only |
 | Load balancer with nothing behind it | report only |
 
+## Stop waste before it is built
+
+`spendsweep plan` reads a Terraform plan and says what it would waste, before anything exists. It
+needs no AWS sign-in. This is the wasteful version of [a small example](examples/terraform/main.tf):
+
+```text
+CHECK     RESOURCE             PROBLEM
+PLAN-001  aws_ebs_volume.data  gp2 disk: $1.14 less a month as gp3
+PLAN-001  aws_instance.web     gp2 first disk: $0.46 less a month as gp3
+PLAN-002  aws_ebs_volume.data  no tags
+PLAN-002  aws_eip.web          no tags
+PLAN-002  aws_instance.web     no tags
+
+CHANGE    RESOURCE              USD/MONTH
+create    aws_instance.web        +149.74
+create    aws_ebs_volume.data       +5.70
+create    aws_eip.web               +3.65
+
+5 problems. This plan: $159.09 a month more. Prices: built-in list, December 2026.
+```
+
+[Put it on your pull requests](docs/plan-check.md), where it turns the check red.
+
 ## How accurate it is
 
 A Terraform lab planted waste, and things that only look like waste, in a real AWS account in

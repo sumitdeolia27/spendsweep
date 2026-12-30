@@ -27,6 +27,7 @@ dist/
 *.tfstate
 *.tfstate.*
 *.tfplan
+tfplan
 .lab/
 
 # The dashboard, built by `make setup` from the React code in dashboard/
