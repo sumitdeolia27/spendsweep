@@ -1,7 +1,7 @@
 regions = ["ap-south-1"]
 allowed_account_ids = []        # fixes are refused until you add yours
 scanner_role_arn = ""           # empty: use the current sign-in
-fixer_role_arn = ""
+fixer_role_arn = ""           # required for fixes, undo and pruning; use a separate IAM role
 
 [thresholds]
 unattached_days = 7

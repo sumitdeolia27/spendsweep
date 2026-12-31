@@ -116,6 +116,13 @@ EXPECTED = (
 )
 
 
+def _fix_name(fix: str) -> str:
+    """The store also holds refused undos, as "undo stop_instance", and "none"."""
+    kind = fix.removeprefix("undo ")
+    name = BUTTONS[Fix(kind)] if kind in Fix else "No fix for this problem"
+    return f"Undo: {name}" if kind != fix else name
+
+
 def _when(moment: datetime) -> str:
     return f"{moment.astimezone():%d %b %Y %H:%M}"
 
@@ -360,7 +367,7 @@ def create_app(
         return [
             {
                 "action": action.id,
-                "name": BUTTONS[Fix(action.fix)],
+                "name": _fix_name(action.fix),
                 "status": STATUS[action.status],
                 "id": action.resource_id,
                 "region": action.region,

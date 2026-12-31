@@ -39,6 +39,7 @@ LAB = Settings(
     regions=(REGION,),
     allowed_account_ids=(ACCOUNT,),
     lab=True,
+    fixer_role_arn=f"arn:aws:iam::{ACCOUNT}:role/spendsweep-fixer",
     thresholds=Thresholds(
         unattached_days=0, stopped_days=0, snapshot_days=0, idle_hours=1, nat_hours=1, lb_days=0
     ),
@@ -52,7 +53,9 @@ class World:
     def __init__(self, store: Store) -> None:
         self.store = store
         self.settings = LAB
-        self.account = Account(ACCOUNT, "arn:aws:iam::123456789012:user/test")
+        self.account = Account(
+            ACCOUNT, "arn:aws:sts::123456789012:assumed-role/spendsweep-fixer/spendsweep"
+        )
         self.offset = timedelta(0)
         self.said: list[str] = []
         self.changes: list[str] = []
@@ -81,6 +84,7 @@ class World:
         volume_id: str = self.ec2.create_volume(
             AvailabilityZone=f"{REGION}a",
             Size=size,
+            Encrypted=more.pop("Encrypted", True),
             VolumeType=kind,
             TagSpecifications=[
                 {
@@ -283,11 +287,11 @@ def test_guard_8_dry_run_changes_nothing(world: World) -> None:
     assert "Saves $9.12 a month. The backup costs up to $5.00 a month" in text
 
 
-def test_encrypted_disk_is_reported_but_never_deleted(world: World) -> None:
-    disk = world.disk(Encrypted=True)
+def test_unencrypted_disk_is_reported_but_never_deleted(world: World) -> None:
+    disk = world.disk(Encrypted=False)
     scan = world.scan("EBS-001")
     assert [f.resource_id for f in scan.findings] == [disk]
-    refused(world, scan, disk, "the disk is encrypted")
+    refused(world, scan, disk, "the disk must be encrypted")
     assert world.exists(disk)
 
 
@@ -303,7 +307,12 @@ def test_guard_10_plan_is_saved_before_the_first_change(world: World) -> None:
     seen: list[tuple[str, str]] = []
     world.on_change = lambda operation: seen.append((operation, world.last_record()[0]))
     world.apply(scan, disk)
-    assert seen == [("CreateSnapshot", "planned"), ("DeleteVolume", "backed_up")]
+    assert seen == [
+        ("CreateSnapshot", "planned"),
+        ("CreateVolume", "planned"),
+        ("DeleteVolume", "planned"),
+        ("DeleteVolume", "backed_up"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -402,10 +411,10 @@ def test_same_fix_twice_makes_one_change(world: World) -> None:
     disk = world.disk()
     scan = world.scan("EBS-001")
     world.apply(scan, disk)
-    assert world.changes == ["CreateSnapshot", "DeleteVolume"]
+    assert world.changes == ["CreateSnapshot", "CreateVolume", "DeleteVolume", "DeleteVolume"]
     with pytest.raises(RefusedError):
         world.apply(scan, disk)
-    assert world.changes == ["CreateSnapshot", "DeleteVolume"]
+    assert world.changes == ["CreateSnapshot", "CreateVolume", "DeleteVolume", "DeleteVolume"]
 
 
 def test_undo_twice_makes_one_disk(world: World) -> None:
@@ -414,7 +423,7 @@ def test_undo_twice_makes_one_disk(world: World) -> None:
     world.undo(action)
     with pytest.raises(RefusedError, match="already undone"):
         world.undo(action)
-    assert world.changes.count("CreateVolume") == 1
+    assert world.changes.count("CreateVolume") == 2
 
 
 def test_undo_without_its_backup_is_refused(world: World) -> None:
@@ -546,7 +555,8 @@ def test_nothing_new_starts_while_aws_is_still_busy(world: World) -> None:
 def test_interrupted_undo_uses_the_disk_it_already_made(world: World) -> None:
     disk = world.disk()
     action = world.apply(world.scan("EBS-001"), disk)
-    made = world.disk()
+    made = world.changer().restore_volume(action.id, action.undo, dry_run=False)
+    world.changes.clear()
     world.store.update_action(replace(action, undo={**action.undo, "restored": made}), world.now())
     assert world.undo(action) == made
     assert "CreateVolume" not in world.changes
@@ -651,7 +661,8 @@ def test_failed_restore_can_be_tried_again(world: World) -> None:
 def test_restored_disk_already_in_use_is_not_made_twice(world: World) -> None:
     disk = world.disk()
     action = world.apply(world.scan("EBS-001"), disk)
-    made = world.disk()
+    made = world.changer().restore_volume(action.id, action.undo, dry_run=False)
+    world.changes.clear()
     world.attach(made)
     world.store.update_action(replace(action, undo={**action.undo, "restored": made}), world.now())
     assert world.undo(action) == made
@@ -715,14 +726,14 @@ def test_one_stuck_backup_does_not_keep_the_others(
 
     with mock_aws():
         ec2 = boto3.client("ec2", region_name=REGION)
-        disk = SEED["_disk"](ec2, "x", 8, "gp3", {})
-        tags = [{"Key": BACKUP_TAG, "Value": disk}, {"Key": EXPIRES_TAG, "Value": "2026-01-01"}]
-        made = sorted(
-            ec2.create_snapshot(
-                VolumeId=disk, TagSpecifications=[{"ResourceType": "snapshot", "Tags": tags}]
-            )["SnapshotId"]
-            for _ in range(2)
-        )
+        with Store(tmp_path / "x.db") as store:
+            world = World(store)
+            monkeypatch.setattr("spendsweep.cli._now", lambda: world.now() + timedelta(days=30))
+            made = []
+            for _ in range(2):
+                disk = world.disk()
+                made.append(world.apply(world.scan("EBS-001"), disk).undo["backup"])
+            made.sort()
 
         def stuck(self: Changer, snapshot_id: str, *, dry_run: bool) -> None:
             if snapshot_id == made[0]:
@@ -781,14 +792,87 @@ def test_prune_takes_only_expired_backups_with_both_tags(world: World) -> None:
 
     changer = world.changer()
     for backup in backups:
-        if backup.expired(today):
-            prune(backup, changer, today, dry_run=True)
-            assert world.changes == []
-            prune(backup, changer, today, dry_run=False)
-        else:
-            with pytest.raises(RefusedError, match="has not expired"):
-                prune(backup, changer, today, dry_run=False)
-    assert world.changes == ["DeleteSnapshot"]
+        with pytest.raises(
+            RefusedError,
+            match="no unique backup record" if backup.expired(today) else "has not expired",
+        ):
+            prune(
+                backup,
+                changer,
+                today,
+                dry_run=False,
+                store=world.store,
+                account=world.account,
+                settings=world.settings,
+                region=REGION,
+            )
+    assert world.changes == []
+
+
+@pytest.mark.parametrize("field", ["region", "owner", "source", "expiry", "role", "snapshot"])
+def test_prune_rejects_mismatched_record(world: World, field: str) -> None:
+    disk = world.disk()
+    action = world.apply(world.scan("EBS-001"), disk)
+    backup = find_backups(AwsInventory(world.client, REGION))[0]
+    account = world.account
+    settings = world.settings
+    if field == "source":
+        backup = replace(backup, source="vol-other")
+    elif field == "owner":
+        account = Account("111111111111", account.actor.replace(ACCOUNT, "111111111111"))
+        settings = settings.model_copy(
+            update={
+                "allowed_account_ids": (account.id,),
+                "fixer_role_arn": settings.fixer_role_arn.replace(ACCOUNT, account.id),
+            }
+        )
+    elif field == "expiry":
+        world.ec2.create_tags(
+            Resources=[action.undo["backup"]], Tags=[{"Key": EXPIRES_TAG, "Value": "2000-01-01"}]
+        )
+    elif field == "role":
+        account = replace(account, actor="unapproved")
+    elif field == "snapshot":
+        world.store.update_action(
+            replace(action, undo={**action.undo, "backup": "snap-other"}), world.now()
+        )
+    world.changes.clear()
+    with pytest.raises(RefusedError):
+        prune(
+            backup,
+            world.changer(),
+            date.max,
+            dry_run=False,
+            store=world.store,
+            account=account,
+            settings=settings,
+            region="elsewhere" if field == "region" else REGION,
+        )
+    assert not world.changes
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    ["", "arn:aws:iam::123456789012:role/other", "arn:aws:iam::111111111111:role/spendsweep-fixer"],
+)
+def test_fixer_identity_required_for_apply_and_undo(world: World, wrong: str) -> None:
+    action = stopped_server(world)
+    disk = world.disk()
+    world.settings = LAB.model_copy(update={"fixer_role_arn": wrong})
+    world.changes.clear()
+    refused(world, world.scan("EBS-001"), disk, "fixer")
+    with pytest.raises(RefusedError, match="fixer"):
+        world.undo(action)
+    assert not world.changes
+
+
+def test_failed_recovery_keeps_source(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    disk = world.disk()
+    monkeypatch.setattr(Changer, "restored", lambda *args, **kwargs: False)
+    with pytest.raises(RefusedError, match="encrypted recovery"):
+        world.apply(world.scan("EBS-001"), disk)
+    assert world.exists(disk)
+    assert "DeleteVolume" not in world.changes
 
 
 # One disk from scan to undo, with the real commands
@@ -836,3 +920,276 @@ def test_demo_by_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         assert (code, "is back" in text) == (0, True)
         assert run("undo", action_id, "--apply", typed=f"{disk}\n")[0] == 5
         assert run("undo", "nothing")[0] == 2
+
+
+@pytest.mark.parametrize("command", [["fix", "vol-test"], ["undo", "test"], ["backups", "prune"]])
+def test_no_ambient_fixer_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    monkeypatch.setenv("SPENDSWEEP_DB", str(tmp_path / "ambient.db"))
+    monkeypatch.setenv("SPENDSWEEP_CONFIG", str(ROOT / "spendsweep.toml"))
+    monkeypatch.setattr("spendsweep.cli.Aws", lambda *_: pytest.fail("unexpected sign-in"))
+    result = CliRunner().invoke(app, [*command, "--apply"])
+    assert result.exit_code == 5
+    assert "fixer_role_arn" in result.output
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("Encrypted", False),
+        ("OwnerId", "111111111111"),
+        ("VolumeId", "vol-other"),
+        ("KmsKeyId", "wrong-key"),
+    ],
+)
+def test_source_kept_when_snapshot_cannot_be_verified(world: World, field: str, value: Any) -> None:
+    class InvalidSnapshot(Changer):
+        def snapshot(self, snapshot_id: str) -> Any:
+            return {**(super().snapshot(snapshot_id) or {}), field: value}
+
+    world.changer_class = InvalidSnapshot
+    disk = world.disk()
+    with pytest.raises(RefusedError, match="backup identity"):
+        world.apply(world.scan("EBS-001"), disk)
+    assert world.exists(disk)
+    assert world.changes == ["CreateSnapshot"]
+
+
+# What must be true after every way in which the backup and the test restore can fail
+
+
+class Killed(BaseException):
+    """The program was stopped from outside."""
+
+
+class _RestoreRefused(Changer):
+    def restore_volume(self, token: str, undo: Any, *, dry_run: bool) -> str:
+        if not dry_run:
+            raise ChangeError("create_volume: Client.InvalidKMSKey.InvalidState")
+        return super().restore_volume(token, undo, dry_run=True)
+
+
+class _NeverReady(Changer):
+    def restored(self, name: str, undo: Any, *, trial: bool) -> bool | None:
+        return None
+
+
+class _RemovalRefused(Changer):
+    def remove_trial(self, volume_id: str) -> None:
+        raise ChangeError("delete_volume: UnauthorizedOperation")
+
+
+class _RemovalUnconfirmed(Changer):
+    def remove_trial(self, volume_id: str) -> None:
+        pass  # AWS said yes, but the disk stays
+
+
+class _BackupPending(Changer):
+    def backup_is_complete(self, snapshot_id: str, size_gb: int) -> bool | None:
+        return None
+
+
+@pytest.mark.parametrize(
+    ("broken", "message", "calls", "trial_left"),
+    [
+        (_BackupPending, "not finished in time", ["CreateSnapshot"], False),
+        (_RestoreRefused, "InvalidKMSKey", ["CreateSnapshot"], False),
+        (_NeverReady, "could not verify", ["CreateSnapshot", "CreateVolume"], True),
+        (_RemovalRefused, "Unauthorized", ["CreateSnapshot", "CreateVolume"], True),
+        (_RemovalUnconfirmed, "could not confirm", ["CreateSnapshot", "CreateVolume"], True),
+    ],
+)
+def test_source_and_backup_survive_a_failed_recovery_check(
+    world: World, broken: type[Changer], message: str, calls: list[str], trial_left: bool
+) -> None:
+    world.changer_class = broken
+    disk = world.disk()
+    with pytest.raises(RefusedError, match=message) as error:
+        world.apply(world.scan("EBS-001"), disk)
+    assert world.changes == calls  # no DeleteVolume at all
+    assert world.volume(disk)["State"] == "available"
+    (action,) = world.store.actions_on(ACCOUNT, REGION, disk)
+    assert action.status == "failed"
+    assert world.changer().snapshot(action.undo["backup"])
+    assert action.undo["backup"] in str(error.value)
+    left = world.changer().disks_from(action.undo["backup"])
+    assert bool(left) is trial_left
+    for name in left:
+        assert f"({name}) may still exist and cost money" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("Encrypted", False),
+        ("KmsKeyId", "another-key"),
+        ("KmsKeyId", None),
+        ("Size", 9),
+        ("SnapshotId", "snap-other"),
+        ("AvailabilityZone", "ap-south-1b"),
+        ("State", "error"),
+    ],
+)
+def test_source_kept_when_the_test_restore_is_wrong(world: World, field: str, value: Any) -> None:
+    class WrongTrial(Changer):
+        def volume(self, volume_id: str) -> Any:
+            found = super().volume(volume_id)
+            return {**found, field: value} if found and volume_id != disk else found
+
+    world.changer_class = WrongTrial
+    disk = world.disk()
+    with pytest.raises(RefusedError, match="could not verify encrypted recovery"):
+        world.apply(world.scan("EBS-001"), disk)
+    assert world.changes == ["CreateSnapshot", "CreateVolume"]
+    assert world.exists(disk)
+
+
+def test_disk_without_a_known_key_is_refused(world: World) -> None:
+    class NoKey(Changer):
+        def volume(self, volume_id: str) -> Any:
+            return {k: v for k, v in (super().volume(volume_id) or {}).items() if k != "KmsKeyId"}
+
+    world.changer_class = NoKey
+    disk = world.disk()
+    refused(world, world.scan("EBS-001"), disk, "identifiable KMS key")
+
+
+def test_temporary_disk_is_gone_before_the_source_is_deleted(world: World) -> None:
+    disk = world.disk()
+    scan = world.scan("EBS-001")
+    seen: list[tuple[str, int]] = []
+    world.on_change = lambda name: seen.append((name, len(world.ec2.describe_volumes()["Volumes"])))
+    action = world.apply(scan, disk)
+    # Disks that exist just before each call: the source, plus the temporary one in between
+    assert seen == [
+        ("CreateSnapshot", 1),
+        ("CreateVolume", 1),
+        ("DeleteVolume", 2),
+        ("DeleteVolume", 1),
+    ]
+    assert action.undo["trial_removed"]
+    assert world.changer().snapshot(action.undo["backup"])  # the backup stays
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_killed_during_the_test_restore(world: World, known: bool) -> None:
+    """The next run names the disk that was left, and no try makes another one."""
+
+    class Dies(Changer):
+        def restore_volume(self, token: str, undo: Any, *, dry_run: bool) -> str:
+            made = super().restore_volume(token, undo, dry_run=dry_run)
+            if not known and not dry_run:
+                raise Killed  # AWS made the disk, but its ID was not saved
+            return made
+
+        def restored(self, name: str, undo: Any, *, trial: bool) -> bool | None:
+            raise Killed
+
+    disk = world.disk()
+    scan = world.scan("EBS-001")
+    world.changer_class = Dies
+    with pytest.raises(Killed):
+        world.apply(scan, disk)
+    world.changer_class = Changer
+    names = {v["VolumeId"] for v in world.ec2.describe_volumes()["Volumes"]}
+    (left,) = names - {disk}
+
+    world.fixer().finish_earlier_actions(REGION)
+    assert "may still exist and cost money" in world.said[-1]
+    assert (left in world.said[-1]) is known
+
+    world.changes.clear()
+    refused(world, scan, disk, f"an earlier try left {left}")
+    world.ec2.delete_volume(VolumeId=left)
+    assert world.apply(scan, disk).status == "verified"
+
+
+def test_undo_never_makes_a_second_disk_beside_one_in_use(world: World) -> None:
+    disk = world.disk()
+    action = world.apply(world.scan("EBS-001"), disk)
+    made = world.changer().restore_volume(f"{action.id}-1", action.undo, dry_run=False)
+    world.store.update_action(replace(action, undo={**action.undo, "restored": made}), world.now())
+    world.ec2.modify_volume(VolumeId=made, Size=20)  # somebody uses it already
+    world.changes.clear()
+    with pytest.raises(UnfinishedError, match="No second disk was made"):
+        world.undo(action)
+    assert world.changes == []
+    assert world.exists(made)
+
+
+def _prune(world: World, *, dry_run: bool = False) -> Action:
+    (backup,) = find_backups(AwsInventory(world.client, REGION))
+    return prune(
+        backup,
+        world.changer(),
+        date.max,
+        dry_run=dry_run,
+        store=world.store,
+        account=world.account,
+        settings=world.settings,
+        region=REGION,
+    )
+
+
+@pytest.mark.parametrize("missing", ["expires", "encrypted"])
+def test_backup_of_an_older_version_is_kept_and_explained(world: World, missing: str) -> None:
+    disk = world.disk()
+    action = world.apply(world.scan("EBS-001"), disk)
+    old = {k: v for k, v in action.undo.items() if k != missing}
+    world.store.update_action(replace(action, undo=old), world.now())
+    world.changes.clear()
+    with pytest.raises(RefusedError, match=r"by hand: docs/runbook\.md"):
+        world.undo(action)
+    with pytest.raises(RefusedError, match="does not match the record"):
+        _prune(world)
+    assert world.changes == []
+
+
+def test_prune_deletes_its_own_expired_backup_and_nothing_else(world: World) -> None:
+    disk = world.disk()
+    action = world.apply(world.scan("EBS-001"), disk)
+    other = world.ec2.create_snapshot(VolumeId=world.disk())["SnapshotId"]
+    world.changes.clear()
+    _prune(world, dry_run=True)
+    assert world.changes == []
+    _prune(world)
+    assert world.changes == ["DeleteSnapshot"]
+    assert world.changer().snapshot(action.undo["backup"]) is None
+    assert world.changer().snapshot(other)
+
+
+@pytest.mark.parametrize("command", [["fix", "vol-1"], ["undo", "x"], ["backups", "prune"]])
+@pytest.mark.parametrize("apply", [[], ["--apply"]])
+@pytest.mark.parametrize(
+    ("account", "arn", "message"),
+    [
+        ("111111111111", "assumed-role/spendsweep-fixer/spendsweep", "not in allowed_account_ids"),
+        (ACCOUNT, "user/me", "does not match"),
+        (ACCOUNT, "assumed-role/other/spendsweep", "does not match"),
+        (ACCOUNT, "assumed-role/spendsweep-fixer/somebody", "does not match"),
+    ],
+)
+def test_wrong_identity_stops_every_command_before_ec2(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+    apply: list[str],
+    account: str,
+    arn: str,
+    message: str,
+) -> None:
+    class Wrong:
+        def __init__(self, _region: str, role_arn: str) -> None:
+            assert role_arn == LAB.fixer_role_arn
+            self.account_id = account
+            self.arn = f"arn:aws:sts::{account}:{arn}"
+
+        def client(self, *_: str) -> Any:
+            pytest.fail("no AWS call may follow")
+
+    monkeypatch.setenv("SPENDSWEEP_DB", str(tmp_path / "x.db"))
+    monkeypatch.setenv("SPENDSWEEP_CONFIG", str(ROOT / "spendsweep.lab.toml"))
+    monkeypatch.setattr("spendsweep.cli.Aws", Wrong)
+    result = CliRunner().invoke(app, [*command, *apply])
+    assert (result.exit_code, message in result.output) == (5, True), result.output

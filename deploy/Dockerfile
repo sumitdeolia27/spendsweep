@@ -20,6 +20,7 @@ ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
+COPY hatch_build.py ./
 COPY src ./src
 COPY --from=dashboard /app/src/spendsweep/web/static/app.js ./src/spendsweep/web/static/
 RUN uv sync --locked --no-dev --no-editable

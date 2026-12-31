@@ -24,8 +24,8 @@ from spendsweep.config import ConfigError, Settings, load_settings
 from spendsweep.engine import Scan, compare, run_checks
 from spendsweep.fix.actions import UnfinishedError
 from spendsweep.fix.bench import Bench
-from spendsweep.fix.guard import RefusedError, UnclearError, choose_finding
-from spendsweep.fix.undo import Undoer, check_account, prune
+from spendsweep.fix.guard import Account, RefusedError, UnclearError, check_fixer, choose_finding
+from spendsweep.fix.undo import Undoer, prune
 from spendsweep.inventory import AwsInventory, InventoryError
 from spendsweep.notify import NotifyError, message, send
 from spendsweep.prices import (
@@ -333,7 +333,10 @@ def _now() -> datetime:
 
 
 def _open_bench(settings: Settings, store: Store, say: Callable[[str], None]) -> Bench:
+    if not settings.fixer_role_arn:
+        raise RefusedError("configure fixer_role_arn before using the fixer")
     aws = Aws(settings.regions[0], settings.fixer_role_arn)
+    check_fixer(Account(aws.account_id, aws.arn), settings)
     return Bench(aws, settings, store, _price_book(aws, store, _now()), clock=_now, say=say)
 
 
@@ -442,7 +445,11 @@ def undo(
 def backups_list(config: ConfigOption = None) -> None:
     """List the backups SpendSweep made, and what they cost."""
     with _guarded(apply=False) as store:
-        bench = _bench(config, store)
+        settings = _settings(config)
+        aws = _sign_in(settings.regions[0], settings)
+        bench = Bench(
+            aws, settings, store, _price_book(aws, store, _now()), clock=_now, say=typer.echo
+        )
         backups = bench.backups()
         for region, backup in backups:
             per_gb = bench.prices.get(region, "snapshot:gb")
@@ -462,7 +469,6 @@ def backups_prune(apply: ApplyOption = False, config: ConfigOption = None) -> No
     """Delete expired backups. Only lists them unless you add --apply."""
     with _guarded(apply=apply) as store:
         bench = _bench(config, store)
-        check_account(bench.account, bench.settings)
         today = _now().date()
         expired = [(region, b) for region, b in bench.backups() if b.expired(today)]
         if not expired:
@@ -475,16 +481,23 @@ def backups_prune(apply: ApplyOption = False, config: ConfigOption = None) -> No
         problems = []
         for region, backup in expired:
             try:
-                prune(backup, bench.changer(region), today, dry_run=not apply)
+                action = prune(
+                    backup,
+                    bench.changer(region),
+                    today,
+                    dry_run=not apply,
+                    store=store,
+                    account=bench.account,
+                    settings=bench.settings,
+                    region=region,
+                )
             except RefusedError as error:
                 problems.append(str(error))  # one stuck backup must not keep the others
                 continue
             if apply:
                 typer.echo(f"deleted {backup.snapshot.id}")
-                action = store.action_with_backup(backup.snapshot.id)
-                if action:
-                    pruned = {**action.undo, "backup_pruned": True}
-                    store.update_action(replace(action, undo=pruned), _now())
+                pruned = {**action.undo, "backup_pruned": True}
+                store.update_action(replace(action, undo=pruned), _now())
         if problems:
             raise RefusedError("; ".join(problems))
         if not apply:

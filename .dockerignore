@@ -2,6 +2,7 @@
 *
 !pyproject.toml
 !uv.lock
+!hatch_build.py
 !src
 !dashboard
 !scripts/seed_mock.py

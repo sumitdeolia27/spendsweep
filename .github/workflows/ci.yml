@@ -32,6 +32,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: make setup
       - run: make check
+      - run: make wheel-test
 
   plan:
     name: Terraform plan check
@@ -67,10 +68,15 @@ jobs:
           plan: ${{ runner.temp }}/wasteful-true.json
           fail-over: 50
           require-tags: project
-      - name: Did it fail?
+      - name: Did the action turn red?
         env:
           OUTCOME: ${{ steps.wasteful.outcome }}
         run: test "$OUTCOME" = failure
+      # A crash is red too, so also look at the exit code and at what was found.
+      - name: Did it fail for the right reasons?
+        run: >-
+          bash scripts/plan-test.sh
+          "$RUNNER_TEMP/wasteful-false.json" "$RUNNER_TEMP/wasteful-true.json"
 
   image:
     name: Image and cluster

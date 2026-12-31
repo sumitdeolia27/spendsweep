@@ -314,27 +314,29 @@ The first guard that fails stops the fix, and the reason is written to `actions`
 8. *A dry run ends here and prints what would happen.*
 9. The person types the full resource ID.
 10. The plan is saved in `actions` before the first change.
-11. For a disk delete, the backup snapshot is `completed` and has the right size. If it is not finished in time, stop. Never delete first.
+11. For a disk delete, verify the encrypted snapshot and an encrypted test restore with the original KMS key. Remove the temporary disk and confirm removal. If it is not finished in time, stop. Never delete first.
 12. For a disk delete, guard 5 runs once more, because the backup can take a long time and the disk may have been used since.
 
 Then make the change, read the resource again, and record `verified` or `failed`. If the program stopped halfway last time, the next run finishes or reports that action before it starts a new one.
+
+A temporary disk that may still exist is always named, because it costs money. While a disk made from an earlier backup of the same resource exists, a new disk delete is refused at guard 7, so that tries do not pile up. An undo never makes a second disk while the one it made is `available` or `in-use`.
 
 ### 7.2 Backup and undo
 
 | Fix | Backup | Undo | Limits |
 |---|---|---|---|
-| Delete disk | Tagged snapshot | New disk from the snapshot: same zone, type, size, IOPS, throughput and tags, all saved in `undo_json` before the delete | New volume ID. The backup costs money until it is pruned. Encrypted disks are refused: the fixer has no permission to use a customer key, so a restore could fail. |
+| Delete disk | Tagged snapshot | New disk from the snapshot: same zone, type, size, IOPS, throughput and tags, all saved in `undo_json` before the delete | New volume ID. The backup costs money until it is pruned. Require encryption, a known KMS key and a verified temporary restore before deleting the source. The restore proves the size, zone, type, key and encryption, not the files. |
 | gp2 → gp3 | Not needed | Change back to gp2 | At most 4 changes per disk in 24 hours, one at a time. It is done when AWS shows `optimizing` or `completed`. |
 | Stop server | Not needed | Start it | An automatic public IP will be different. Never offered when the type has instance store, because a stop erases it. |
 | Release Elastic IP | The address is written down | **Not guaranteed** | `aws ec2 allocate-address --domain vpc --address <ip>` works only if nobody else has taken it |
 
-Tag each backup `spendsweep-backup-of=<volume id>` and `spendsweep-expires=<date, 14 days ahead>`. `spendsweep backups prune` deletes only expired snapshots that carry both tags.
+Tag each backup `spendsweep-backup-of=<volume id>` and `spendsweep-expires=<date, 14 days ahead>`. `spendsweep backups prune` requires both tags, a unique matching action, verified account, region, source disk, encryption and recorded expiry before deleting an expired snapshot.
 
 ### 7.3 Two IAM roles
 
 Appendix C has both policies. The scanner can only read. The fixer can change only resources that already have the opt-in tag, so even a bug in the code cannot delete an untagged disk. The fixer can add tags only while creating a backup or a restored disk, so it cannot opt a resource in by itself.
 
-Run as an IAM user or role, never as root. Root cannot switch into these roles.
+Configure a separate `fixer_role_arn`. Fixes, undo and pruning verify the assumed STS identity and account. Run as an IAM user or role, never as root. Root cannot switch into these roles.
 
 ---
 
@@ -448,6 +450,7 @@ spendsweep/
 ├── docs/               decisions/, runbook.md, accuracy.md, queries.sql
 ├── examples/terraform/ what the plan check looks at on GitHub
 ├── action.yml          the plan check as a GitHub Action
+├── hatch_build.py      no package without the dashboard's script
 └── .github/workflows/
 ```
 
@@ -531,7 +534,7 @@ The cluster scans the mock. To try real AWS for one evening after Phase 6, pass 
 **Build**
 - `infra/roles`: the scanner and fixer roles from Appendix C.
 - `infra/lab`: a small VPC and the resources below, all tagged `project=spendsweep-lab`.
-- `scripts/lab.sh up | status | down`. `up` shows the plan and the cost first. `status` lists everything with the lab tag. `down` also removes snapshots and backups, then proves nothing is left.
+- `scripts/lab.sh up | record | status | down`. `up` shows the plan and the cost first, and saves an inventory even when the build stops halfway. `record` saves it again. `down` deletes only what is in it. `status` lists everything with the lab tag. `down` also removes snapshots and backups, then proves nothing is left.
 - `make lab-report`: compares what was planted with what was found and writes `docs/accuracy.md`.
 
 | Planted | Expected | Look-alike | Must stay quiet because |
@@ -686,7 +689,7 @@ Later, in any order:
 - On a saved plan that Terraform itself wrote, it finds the planted gp2 disks and untagged resources, not the look-alikes, and the cost change is exact.
 - An unfinished plan, a binary plan file and a file that is not a plan each exit 2 and say what to do.
 - With `--fail-over`, one unknown price gives exit 3, and `--allow-unpriced` lets it pass.
-- GitHub runs the action on `examples/terraform` twice: the careful version passes and the wasteful one fails.
+- GitHub runs the action on `examples/terraform` twice: the careful version passes and the wasteful one fails. `scripts/plan-test.sh` proves that it fails with exit code 1 and the expected PLAN-001 and PLAN-002 lines, not because of a crash.
 
 ---
 
@@ -736,7 +739,6 @@ Fixer (attach the scanner policy as well, because the guards read before they ac
       "Sid": "ChangeOnlyOptedInResources",
       "Effect": "Allow",
       "Action": [
-        "ec2:DeleteVolume",
         "ec2:ModifyVolume",
         "ec2:ReleaseAddress",
         "ec2:StartInstances",
@@ -747,49 +749,118 @@ Fixer (attach the scanner policy as well, because the guards read before they ac
         "arn:aws:ec2:*:*:instance/*",
         "arn:aws:ec2:*:*:elastic-ip/*"
       ],
-      "Condition": { "StringEquals": { "aws:ResourceTag/spendsweep-fix": "allow" } }
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/spendsweep-fix": "allow"
+        }
+      }
     },
     {
-      "Sid": "BackUpOptedInVolumes",
+      "Sid": "ProtectEncryptedOptedInVolumes",
       "Effect": "Allow",
-      "Action": "ec2:CreateSnapshot",
+      "Action": [
+        "ec2:CreateSnapshot",
+        "ec2:DeleteVolume"
+      ],
       "Resource": "arn:aws:ec2:*:*:volume/*",
-      "Condition": { "StringEquals": { "aws:ResourceTag/spendsweep-fix": "allow" } }
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/spendsweep-fix": "allow"
+        },
+        "Bool": {
+          "ec2:Encrypted": "true"
+        }
+      }
     },
     {
       "Sid": "BackupsMustCarryTheBackupTag",
       "Effect": "Allow",
       "Action": "ec2:CreateSnapshot",
       "Resource": "arn:aws:ec2:*:*:snapshot/*",
-      "Condition": { "Null": { "aws:RequestTag/spendsweep-backup-of": "false" } }
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/spendsweep-backup-of": "vol-*",
+          "aws:RequestTag/spendsweep-expires": "????-??-??"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "spendsweep-backup-of",
+            "spendsweep-expires"
+          ]
+        }
+      }
     },
     {
       "Sid": "RestoreOnlyFromOwnBackups",
       "Effect": "Allow",
       "Action": "ec2:CreateVolume",
       "Resource": "arn:aws:ec2:*:*:snapshot/*",
-      "Condition": { "Null": { "aws:ResourceTag/spendsweep-backup-of": "false" } }
+      "Condition": {
+        "StringLike": {
+          "aws:ResourceTag/spendsweep-backup-of": "vol-*",
+          "aws:ResourceTag/spendsweep-expires": "????-??-??"
+        }
+      }
     },
     {
       "Sid": "RestoredVolumesStayOptedIn",
       "Effect": "Allow",
       "Action": "ec2:CreateVolume",
       "Resource": "arn:aws:ec2:*:*:volume/*",
-      "Condition": { "StringEquals": { "aws:RequestTag/spendsweep-fix": "allow" } }
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/spendsweep-fix": "allow"
+        },
+        "Bool": {
+          "ec2:Encrypted": "true"
+        }
+      }
     },
     {
       "Sid": "DeleteOnlyOwnBackups",
       "Effect": "Allow",
       "Action": "ec2:DeleteSnapshot",
       "Resource": "arn:aws:ec2:*:*:snapshot/*",
-      "Condition": { "Null": { "aws:ResourceTag/spendsweep-backup-of": "false" } }
+      "Condition": {
+        "StringLike": {
+          "aws:ResourceTag/spendsweep-backup-of": "vol-*",
+          "aws:ResourceTag/spendsweep-expires": "????-??-??"
+        }
+      }
     },
     {
       "Sid": "TagOnlyWhileCreating",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
-      "Resource": ["arn:aws:ec2:*:*:snapshot/*", "arn:aws:ec2:*:*:volume/*"],
-      "Condition": { "StringEquals": { "ec2:CreateAction": ["CreateSnapshot", "CreateVolume"] } }
+      "Resource": "arn:aws:ec2:*:*:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateVolume"
+        },
+        "ForAllValues:StringNotEquals": {
+          "aws:TagKeys": [
+            "spendsweep-backup-of",
+            "spendsweep-expires"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagSnapshotAtCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:*:*:snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateSnapshot"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "spendsweep-backup-of",
+            "spendsweep-expires"
+          ]
+        }
+      }
     }
   ]
 }

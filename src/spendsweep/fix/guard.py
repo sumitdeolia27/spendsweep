@@ -1,5 +1,6 @@
 """The guards from SPEC.md section 7.1, in order. The first one that fails stops the fix."""
 
+import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -41,6 +42,28 @@ class Account:
 
     id: str
     actor: str
+
+
+def check_fixer(account: Account, settings: Settings) -> None:
+    if account.id not in settings.allowed_account_ids:
+        raise RefusedError(f"account {account.id} is not in allowed_account_ids in the settings")
+    role = re.fullmatch(
+        r"arn:(aws(?:-cn|-us-gov)?):iam::([0-9]{12}):role/(?:[^/]+/)*([\w+=,.@-]+)",
+        settings.fixer_role_arn,
+    )
+    if not role or role[2] != account.id or settings.fixer_role_arn == settings.scanner_role_arn:
+        raise RefusedError("configure a separate fixer_role_arn for this account")
+    expected = f"arn:{role[1]}:sts::{account.id}:assumed-role/{role[3]}/spendsweep"
+    if account.actor != expected:
+        raise RefusedError("STS identity does not match the configured fixer role")
+
+
+def _trial_left(undo: Mapping[str, Any]) -> str:
+    """Names a temporary disk that is not known to be gone, because it costs money."""
+    if undo.get("trial_removed") or not (undo.get("trial") or undo.get("trial_requested")):
+        return ""
+    disk = undo.get("trial") or f"made from {undo.get('backup')}"
+    return f". A temporary disk ({disk}) may still exist and cost money; delete it in AWS"
 
 
 def choose_finding(scan: Scan, resource_id: str, rule_id: str | None) -> Finding:
@@ -100,14 +123,16 @@ class Fixer:
         self._store.add_action(action)
         try:
             if fix is Fix.DELETE_VOLUME:
-                action = self._back_up(action)  # 11
+                action = self._back_up(action, finding)  # 11
             # 12. Look once more: the typing or the backup may have taken a long time.
             self._still_the_same(finding)
         except (RefusedError, ChangeError, InventoryError) as error:
+            action = self._latest(action)
             left = ""
-            if "backup" in self._latest(action).undo:
-                left = f". The backup {self._latest(action).undo['backup']} stays until it expires"
-            self._save(replace(self._latest(action), status="failed", reason=f"{error}{left}"))
+            if "backup" in action.undo:
+                left = f". The backup {action.undo['backup']} stays until it expires"
+            left += _trial_left(action.undo)
+            self._save(replace(action, status="failed", reason=f"{error}{left}"))
             raise RefusedError(f"{error}{left}") from error
         return self._change(action, fix)
 
@@ -121,10 +146,7 @@ class Fixer:
         if fix is None:
             raise RefusedError(f"{finding.rule_id} only reports this problem; it has no fix")
         # 2. The account is on the list, and it is the account that was scanned.
-        if self._account.id not in self._settings.allowed_account_ids:
-            raise RefusedError(
-                f"account {self._account.id} is not in allowed_account_ids in the settings"
-            )
+        check_fixer(self._account, self._settings)
         if self._account.id != scan.account_id:
             raise RefusedError("the scan is from another account")
         # 3. The scan is fresh.
@@ -143,11 +165,24 @@ class Fixer:
         self._still_the_same(finding)
         # 7. AWS itself would allow it.
         undo = self._changer.undo_details(fix, finding.resource_id, finding.facts)
-        if undo.get("encrypted"):
-            # Its key may be one the fixer role cannot use, and the DryRun does not show that.
-            raise RefusedError("the disk is encrypted, so undo might not be able to restore it")
+        if fix is Fix.DELETE_VOLUME and not (undo["encrypted"] and undo["kms_key"]):
+            raise RefusedError("the disk must be encrypted with an identifiable KMS key")
+        if fix is Fix.DELETE_VOLUME:
+            self._nothing_left_over(finding)
         self._aws_agrees(fix, finding.resource_id, undo)
         return fix, undo
+
+    def _nothing_left_over(self, finding: Finding) -> None:
+        """Each new try makes a temporary disk, so an old one must go first."""
+        for earlier in self._store.actions_on(
+            self._account.id, finding.region, finding.resource_id
+        ):
+            backup = earlier.undo.get("backup")
+            if backup and (disks := self._changer.disks_from(backup)):
+                raise RefusedError(
+                    f"an earlier try left {', '.join(disks)}, made from the backup {backup}. "
+                    "It costs money. Look at it and delete it in AWS, then try again"
+                )
 
     def _still_the_same(self, finding: Finding) -> None:
         inventory = self._fresh_inventory(finding.resource_id)
@@ -185,10 +220,13 @@ class Fixer:
 
     # The change
 
-    def _back_up(self, action: Action) -> Action:
+    def _back_up(self, action: Action, finding: Finding) -> Action:
         action = self._save(replace(action, undo={**action.undo, "backup_requested": True}))
-        backup = self._changer.create_backup(action.resource_id, self._expires(), dry_run=False)
-        action = self._save(replace(action, undo={**action.undo, "backup": backup}))
+        expires = self._expires()
+        backup = self._changer.create_backup(action.resource_id, expires, dry_run=False)
+        action = self._save(
+            replace(action, undo={**action.undo, "backup": backup, "expires": expires.isoformat()})
+        )
         self._say(f"Backing up to {backup}. This can take a while.")
 
         def finished() -> bool | None:
@@ -204,7 +242,40 @@ class Fixer:
             raise RefusedError(
                 "the backup is not finished in time" if done is None else "the backup is not usable"
             )
+        self._changer.verify_backup(action, self._account.id)
+        self._still_the_same(finding)
+        # KMS failures can arrive after CreateVolume succeeds. Require a real restore.
+        token = f"{action.id}-check"
+        self._aws_restore_check(token, action)
+        # Saved first: if the program stops here, the next run says that a disk may exist.
+        action = self._save(replace(action, undo={**action.undo, "trial_requested": True}))
+        trial = self._changer.restore_volume(token, action.undo, dry_run=False)
+        action = self._save(replace(action, undo={**action.undo, "trial": trial}))
+        self._say(f"Checking recovery on temporary disk {trial}.")
+
+        def recovered() -> bool | None:
+            source = self._changer.volume(action.resource_id)
+            if not source or source["State"] != "available":
+                raise RefusedError(
+                    f"source changed during recovery; inspect temporary disk {trial}"
+                )
+            return self._changer.restored(trial, action.undo, trial=True)
+
+        if trial == action.resource_id or not self._changer.wait(recovered):
+            raise RefusedError(f"could not verify encrypted recovery on {trial}; inspect it")
+        self._changer.remove_trial(trial)
+        if not self._changer.wait(lambda: self._changer.volume(trial) is None):
+            raise RefusedError(f"could not confirm removal of temporary disk {trial}")
+        action = self._save(replace(action, undo={**action.undo, "trial_removed": True}))
+        self._changer.verify_backup(action, self._account.id)
         return self._save(replace(action, status="backed_up"))
+
+    def _aws_restore_check(self, token: str, action: Action) -> None:
+        why = aws_would_allow(
+            lambda: self._changer.restore_volume(token, action.undo, dry_run=True)
+        )
+        if why:
+            raise RefusedError(f"AWS would refuse the restore: {why}")
 
     def _change(self, action: Action, fix: Fix) -> Action:
         # Saved first: if the program stops here, the next run knows to look.
@@ -252,6 +323,7 @@ class Fixer:
                     kept = f"; its backup {backup} stays until it expires"
                 elif action.undo.get("backup_requested"):
                     kept = "; it may have left a backup, see `spendsweep backups list`"
+                kept += _trial_left(action.undo)
                 action = self._save(
                     replace(
                         action,
@@ -323,6 +395,7 @@ class Fixer:
             lines = [
                 f"Back up and delete the disk {name} ({undo['size_gb']} GB {undo['type']}).",
                 f"Saves {saved}. The backup costs {cost} until {self._expires()}.",
+                "A temporary encrypted test restore incurs storage charges before deletion.",
                 "Undo makes a new disk from the backup, with a new ID.",
             ]
         elif fix is Fix.TO_GP3:

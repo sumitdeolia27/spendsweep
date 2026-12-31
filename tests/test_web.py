@@ -16,6 +16,7 @@ from moto import mock_aws
 
 from spendsweep.aws import SignInError
 from spendsweep.engine import CheckRun, Scan, trend
+from spendsweep.fix.guard import RefusedError
 from spendsweep.rules import ALL_RULES
 from spendsweep.rules.base import Finding, Fix
 from spendsweep.store import SCHEMA, Store, StoreError, only_one_fixer
@@ -305,7 +306,7 @@ def test_fix_button_shows_the_plan_then_asks_then_fixes(site: Site) -> None:
 
     job = site.apply({**form, "typed": disk})
     assert job["state"] == "done"
-    assert site.world.changes == ["CreateSnapshot", "DeleteVolume"]
+    assert site.world.changes == ["CreateSnapshot", "CreateVolume", "DeleteVolume", "DeleteVolume"]
     assert not site.world.exists(disk)
 
     data = site.ask("overview")
@@ -313,6 +314,22 @@ def test_fix_button_shows_the_plan_then_asks_then_fixes(site: Site) -> None:
     (past,) = site.ask("fixes")
     assert (past["action"], past["status"]) == (job["action_id"], "Fixed")
     assert site.problem(disk)["fixed_by"] == job["action_id"]
+
+
+def test_fixes_page_also_shows_refused_undos_and_reports(site: Site) -> None:
+    disk = site.world.disk()
+    scan = site.world.scan("EBS-001")
+    action = site.world.apply(scan, disk)
+    with pytest.raises(RefusedError):
+        site.world.undoer().apply(action, ACCOUNT, lambda: "wrong")
+    report_only = scan.findings[0].model_copy(update={"fix": None})
+    with pytest.raises(RefusedError):
+        site.world.fixer().dry_run(scan, report_only)
+    assert [(row["name"], row["status"]) for row in site.ask("fixes")] == [
+        ("No fix for this problem", "Refused"),
+        ("Undo: Back up and delete the disk", "Refused"),
+        ("Back up and delete the disk", "Fixed"),
+    ]
 
 
 @pytest.mark.parametrize("typed", [None, "", "vol-wrong"])

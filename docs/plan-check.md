@@ -48,4 +48,6 @@ Red alone does not block the merge button: that needs a branch rule on `main` th
 check.
 
 This repository tries the action on [its own example](../examples/terraform/main.tf) on every push:
-the careful version must pass, and the wasteful one must fail.
+the careful version must pass, and the wasteful one must fail with exit code 1 and the expected
+PLAN-001 and PLAN-002 lines. A crash also ends with a red mark, so
+[a script](../scripts/plan-test.sh) looks at the reason too.

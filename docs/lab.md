@@ -40,7 +40,7 @@ The region is `ap-south-1`. The last command must not end in `:root`.
 make lab-up        # shows the plan and the cost, then asks
 # wait 75 minutes: start-up work must not count as activity
 make lab-report    # scans, and writes docs/accuracy.md
-make lab-down      # deletes everything and proves it
+make lab-down      # review and confirm the saved plan and remaining lab resources
 ```
 
 `make lab-status` lists what still exists. It prints nothing when all is gone.
@@ -53,9 +53,23 @@ uv run spendsweep fix <id>            # only shows the plan
 uv run spendsweep fix <id> --apply    # asks for the ID, then does it
 ```
 
+A fix of the unattached disk makes two more things that cost money: a backup of 8 GB (up to $0.40 a
+month) and, for a minute, a temporary 8 GB disk. `make lab-down` removes the recorded ones.
+
 ## Good to know
 
 - `.lab/` and the Terraform state hold your account number. Git ignores both.
-- `lab-down` also deletes the backups that fixes made of lab disks. It leaves the two IAM roles,
+- Keep the private `.lab` directory and Terraform state together. Creation saves the expected
+  account, a random lab ID and the resource inventory. Teardown checks all three, shows the
+  Terraform plan and asks for the account and lab ID. Confirm remaining recorded resources
+  separately. A different account, foreign resource or missing inventory stops cleanup.
+- A build that fails halfway is recorded too, so `make lab-down` works. If `make lab-up` was killed
+  before that, run `make lab-record` first.
+- A lab from an older version has no lab ID. If Terraform has nothing left of it, `make lab-up`
+  starts a new one and reminds you to look for old snapshots. If its state still lists resources, or
+  is lost, the script stops: review the resources by hand in the original account. What is not
+  removed still costs money.
+- A budget alert only sends a message. It does not stop anything.
+- `lab-down` also deletes recorded backups of lab disks. It leaves the two IAM roles,
   which are free. `make roles-down` deletes them.
 - A deleted server stays visible in the console for about an hour. It costs nothing.

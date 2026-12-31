@@ -8,6 +8,7 @@ from typing import Any
 from botocore.exceptions import BotoCoreError, ClientError
 
 from spendsweep.rules.base import Fix
+from spendsweep.store import Action
 
 BACKUP_TAG = "spendsweep-backup-of"
 EXPIRES_TAG = "spendsweep-expires"
@@ -80,6 +81,16 @@ class Changer:
         )
         return found[0] if found else None
 
+    def disks_from(self, snapshot_id: str) -> list[str]:
+        """Disks made from this snapshot that still exist."""
+        found = self._find(
+            "describe_volumes",
+            "Volumes",
+            "InvalidSnapshot.NotFound",
+            Filters=[{"Name": "snapshot-id", "Values": [snapshot_id]}],
+        )
+        return [v["VolumeId"] for v in found if v["State"] not in ("deleting", "deleted")]
+
     def undo_details(self, fix: Fix, resource_id: str, facts: Mapping[str, Any]) -> dict[str, Any]:
         """Everything an undo needs. Must be read before the change."""
         if fix is Fix.DELETE_VOLUME:
@@ -92,7 +103,8 @@ class Changer:
                 "size_gb": volume["Size"],
                 "iops": volume.get("Iops"),
                 "throughput": volume.get("Throughput"),
-                "encrypted": bool(volume.get("Encrypted")),
+                "encrypted": volume.get("Encrypted") is True,
+                "kms_key": volume.get("KmsKeyId"),
                 "multi_attach": bool(volume.get("MultiAttachEnabled")),
                 "tags": {tag["Key"]: tag["Value"] for tag in volume.get("Tags", [])},
             }
@@ -135,8 +147,52 @@ class Changer:
         )
         return str(answer["SnapshotId"])
 
+    def remove_trial(self, volume_id: str) -> None:
+        self._call("delete_volume", VolumeId=volume_id, DryRun=False)
+
     def delete_backup(self, snapshot_id: str, *, dry_run: bool) -> None:
         self._call("delete_snapshot", SnapshotId=snapshot_id, DryRun=dry_run)
+
+    def verify_backup(self, action: Action, account_id: str) -> None:
+        undo = action.undo
+        if not undo.get("backup") or not undo.get("size_gb"):
+            raise ChangeError("incomplete backup record")
+        snap = self.snapshot(undo["backup"])
+        if not snap:
+            raise ChangeError("the backup is gone")
+        tags = {item["Key"]: item["Value"] for item in snap.get("Tags", [])}
+        if not (
+            snap.get("SnapshotId") == undo["backup"]
+            and snap.get("OwnerId") == account_id
+            and snap.get("VolumeId") == action.resource_id == tags.get(BACKUP_TAG)
+            and undo.get("expires")
+            and tags.get(EXPIRES_TAG) == undo["expires"]
+            and snap.get("State") == "completed"
+            and snap.get("VolumeSize") == undo["size_gb"]
+            and snap.get("Encrypted") is True
+            and undo.get("encrypted") is True
+            and undo.get("kms_key")
+            # Some responses omit the key. Require it on the actual restored volume.
+            and ("KmsKeyId" not in snap or snap["KmsKeyId"] == undo["kms_key"])
+        ):
+            raise ChangeError("backup identity, encryption or expiry does not match the record")
+
+    def restored(self, name: str, undo: Mapping[str, Any], *, trial: bool) -> bool | None:
+        volume = self.volume(name)
+        if not volume:
+            return False
+        if volume["State"] == "creating":
+            return None
+        return (
+            volume.get("VolumeId") == name
+            and volume.get("SnapshotId") == undo["backup"]
+            and volume.get("Encrypted") is True
+            and volume.get("KmsKeyId") == undo["kms_key"]
+            and volume.get("Size") == undo["size_gb"]
+            and volume.get("AvailabilityZone") == undo["zone"]
+            and volume.get("VolumeType") == undo["type"]
+            and (volume["State"] == "available" or (not trial and volume["State"] == "in-use"))
+        )
 
     def restore_volume(self, token: str, undo: Mapping[str, Any], *, dry_run: bool) -> str:
         speed: dict[str, Any] = {}
@@ -153,6 +209,8 @@ class Changer:
         answer = self._call(
             "create_volume",
             SnapshotId=undo["backup"],
+            Encrypted=True,
+            KmsKeyId=undo["kms_key"],
             AvailabilityZone=undo["zone"],
             VolumeType=undo["type"],
             Size=undo["size_gb"],
