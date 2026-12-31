@@ -51,6 +51,20 @@ kubectl --context kind-spendsweep -n spendsweep logs job/NAME
 make kind-demo                  # plant fresh waste and scan now
 ```
 
+## Preparing for fixes
+
+Set `fixer_role_arn` to the dedicated IAM role and add the account to `allowed_account_ids`.
+The role must be distinct from the scanner. Update the deployed fixer policy from
+[the repository](../infra/roles/fixer.json). Restrict edits to opt-in and backup tags to trusted
+operators. Preserve the original database securely, since backup ownership depends on its records.
+
+Disk deletion requires an encrypted source. Retain access to its KMS key for the entire backup
+lifetime. A dry run cannot prove KMS access. Applying a fix creates a billable temporary disk,
+checks its snapshot, size, zone, type, encryption and key, then removes it before deleting the
+source. This checks EBS recovery, without reading application data. If recovery fails, inspect
+the recorded trial disk and snapshot. The original stays in place. Review old backups without
+encryption or expiry records manually before any deletion or recovery.
+
 ## A fix was refused
 
 Nothing was changed, and the message says which guard said no.
@@ -84,7 +98,7 @@ uv run spendsweep undo ACTION_ID --apply    # asks for the resource ID, then doe
 | Released Elastic IP | Perhaps nothing. The message shows the AWS command that asks for the same address |
 
 `uv run spendsweep backups list` shows the backups and what they cost.
-`uv run spendsweep backups prune --apply` deletes the expired ones.
+`uv run spendsweep backups prune --apply` deletes only expired backups matching a unique local action and the live AWS metadata.
 
 ## Remove everything
 

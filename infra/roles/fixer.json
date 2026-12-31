@@ -5,7 +5,6 @@
       "Sid": "ChangeOnlyOptedInResources",
       "Effect": "Allow",
       "Action": [
-        "ec2:DeleteVolume",
         "ec2:ModifyVolume",
         "ec2:ReleaseAddress",
         "ec2:StartInstances",
@@ -16,49 +15,118 @@
         "arn:aws:ec2:*:*:instance/*",
         "arn:aws:ec2:*:*:elastic-ip/*"
       ],
-      "Condition": { "StringEquals": { "aws:ResourceTag/spendsweep-fix": "allow" } }
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/spendsweep-fix": "allow"
+        }
+      }
     },
     {
-      "Sid": "BackUpOptedInVolumes",
+      "Sid": "ProtectEncryptedOptedInVolumes",
       "Effect": "Allow",
-      "Action": "ec2:CreateSnapshot",
+      "Action": [
+        "ec2:CreateSnapshot",
+        "ec2:DeleteVolume"
+      ],
       "Resource": "arn:aws:ec2:*:*:volume/*",
-      "Condition": { "StringEquals": { "aws:ResourceTag/spendsweep-fix": "allow" } }
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/spendsweep-fix": "allow"
+        },
+        "Bool": {
+          "ec2:Encrypted": "true"
+        }
+      }
     },
     {
       "Sid": "BackupsMustCarryTheBackupTag",
       "Effect": "Allow",
       "Action": "ec2:CreateSnapshot",
       "Resource": "arn:aws:ec2:*:*:snapshot/*",
-      "Condition": { "Null": { "aws:RequestTag/spendsweep-backup-of": "false" } }
+      "Condition": {
+        "StringLike": {
+          "aws:RequestTag/spendsweep-backup-of": "vol-*",
+          "aws:RequestTag/spendsweep-expires": "????-??-??"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "spendsweep-backup-of",
+            "spendsweep-expires"
+          ]
+        }
+      }
     },
     {
       "Sid": "RestoreOnlyFromOwnBackups",
       "Effect": "Allow",
       "Action": "ec2:CreateVolume",
       "Resource": "arn:aws:ec2:*:*:snapshot/*",
-      "Condition": { "Null": { "aws:ResourceTag/spendsweep-backup-of": "false" } }
+      "Condition": {
+        "StringLike": {
+          "aws:ResourceTag/spendsweep-backup-of": "vol-*",
+          "aws:ResourceTag/spendsweep-expires": "????-??-??"
+        }
+      }
     },
     {
       "Sid": "RestoredVolumesStayOptedIn",
       "Effect": "Allow",
       "Action": "ec2:CreateVolume",
       "Resource": "arn:aws:ec2:*:*:volume/*",
-      "Condition": { "StringEquals": { "aws:RequestTag/spendsweep-fix": "allow" } }
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/spendsweep-fix": "allow"
+        },
+        "Bool": {
+          "ec2:Encrypted": "true"
+        }
+      }
     },
     {
       "Sid": "DeleteOnlyOwnBackups",
       "Effect": "Allow",
       "Action": "ec2:DeleteSnapshot",
       "Resource": "arn:aws:ec2:*:*:snapshot/*",
-      "Condition": { "Null": { "aws:ResourceTag/spendsweep-backup-of": "false" } }
+      "Condition": {
+        "StringLike": {
+          "aws:ResourceTag/spendsweep-backup-of": "vol-*",
+          "aws:ResourceTag/spendsweep-expires": "????-??-??"
+        }
+      }
     },
     {
       "Sid": "TagOnlyWhileCreating",
       "Effect": "Allow",
       "Action": "ec2:CreateTags",
-      "Resource": ["arn:aws:ec2:*:*:snapshot/*", "arn:aws:ec2:*:*:volume/*"],
-      "Condition": { "StringEquals": { "ec2:CreateAction": ["CreateSnapshot", "CreateVolume"] } }
+      "Resource": "arn:aws:ec2:*:*:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateVolume"
+        },
+        "ForAllValues:StringNotEquals": {
+          "aws:TagKeys": [
+            "spendsweep-backup-of",
+            "spendsweep-expires"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagSnapshotAtCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:*:*:snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "CreateSnapshot"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "spendsweep-backup-of",
+            "spendsweep-expires"
+          ]
+        }
+      }
     }
   ]
 }

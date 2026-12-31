@@ -305,7 +305,7 @@ def test_fix_button_shows_the_plan_then_asks_then_fixes(site: Site) -> None:
 
     job = site.apply({**form, "typed": disk})
     assert job["state"] == "done"
-    assert site.world.changes == ["CreateSnapshot", "DeleteVolume"]
+    assert site.world.changes == ["CreateSnapshot", "CreateVolume", "DeleteVolume", "DeleteVolume"]
     assert not site.world.exists(disk)
 
     data = site.ask("overview")

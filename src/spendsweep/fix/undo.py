@@ -16,7 +16,7 @@ from spendsweep.fix.actions import (
     UnfinishedError,
     aws_would_allow,
 )
-from spendsweep.fix.guard import OPT_IN_TAG, Account, RefusedError
+from spendsweep.fix.guard import OPT_IN_TAG, Account, RefusedError, check_fixer
 from spendsweep.inventory import Inventory, Snapshot
 from spendsweep.rules.base import Fix
 from spendsweep.store import Action, Store
@@ -24,11 +24,6 @@ from spendsweep.store import Action, Store
 
 def _tags(resource: Mapping[str, Any]) -> dict[str, str]:
     return {tag["Key"]: tag["Value"] for tag in resource.get("Tags", [])}
-
-
-def check_account(account: Account, settings: Settings) -> None:
-    if account.id not in settings.allowed_account_ids:
-        raise RefusedError(f"account {account.id} is not in allowed_account_ids in the settings")
 
 
 class Undoer:
@@ -102,7 +97,7 @@ class Undoer:
             self._say(plan)
 
     def _check_record(self, action: Action, account_id: str) -> None:
-        check_account(self._account, self._settings)
+        check_fixer(self._account, self._settings)
         if self._account.id != account_id:
             raise RefusedError("this fix was made in another account")
         if action.status == "undone":
@@ -148,13 +143,7 @@ class Undoer:
     def _check_restore(self, action: Action) -> str:
         undo = action.undo
         backup = undo["backup"]
-        snapshot = self._changer.snapshot(backup)
-        if snapshot is None:
-            raise RefusedError(f"the backup {backup} is gone")
-        if _tags(snapshot).get(BACKUP_TAG) != action.resource_id:
-            raise RefusedError(f"{backup} is not the backup of {action.resource_id}")
-        if self._changer.backup_is_complete(backup, undo["size_gb"]) is not True:
-            raise RefusedError(f"the backup {backup} is not usable")
+        self._changer.verify_backup(action, self._account.id)
         self._aws_agrees(lambda: self._changer.restore_volume(action.id, undo, dry_run=True))
         return (
             f"Make a new {undo['size_gb']} GB {undo['type']} disk in {undo['zone']} "
@@ -198,7 +187,9 @@ class Undoer:
         name = action.undo.get("restored")  # from an undo that did not finish
         attempt = action.undo.get("attempt", 1)
         if name:
-            done = self._changer.wait(lambda: self._is_ready(name))
+            done = self._changer.wait(
+                lambda: self._changer.restored(name, action.undo, trial=False)
+            )
             if done is not False:
                 return action, name, done
             attempt += 1  # that disk failed; the old token would only return it again
@@ -206,15 +197,11 @@ class Undoer:
         made = self._changer.restore_volume(f"{action.id}-{attempt}", action.undo, dry_run=False)
         # Saved at once, so that a crash cannot lose the new ID.
         action = self._save(replace(action, undo={**action.undo, "restored": made}))
-        return action, made, self._changer.wait(lambda: self._is_ready(made))
-
-    def _is_ready(self, volume_id: str) -> bool | None:
-        volume = self._changer.volume(volume_id)
-        if volume is None:
-            return False
-        if volume["State"] == "creating":
-            return None
-        return volume["State"] in ("available", "in-use")
+        return (
+            action,
+            made,
+            self._changer.wait(lambda: self._changer.restored(made, action.undo, trial=False)),
+        )
 
     def _undone(self, action: Action, name: str) -> str:
         self._save(replace(action, status="undone", reason=f"back as {name}"))
@@ -245,15 +232,45 @@ def find_backups(inventory: Inventory) -> list[Backup]:
     return sorted(backups, key=lambda backup: (backup.expires or date.max, backup.snapshot.id))
 
 
-def prune(backup: Backup, changer: Changer, today: date, *, dry_run: bool) -> None:
-    if not backup.expired(today):
-        raise RefusedError(f"{backup.snapshot.id} has not expired")
+def prune(
+    backup: Backup,
+    changer: Changer,
+    today: date,
+    *,
+    dry_run: bool,
+    store: Store,
+    account: Account,
+    settings: Settings,
+    region: str,
+) -> Action:
+    check_fixer(account, settings)
     name = backup.snapshot.id
-    why_not = aws_would_allow(lambda: changer.delete_backup(name, dry_run=True))
-    if why_not is not None:
-        raise RefusedError(f"AWS would refuse to delete {name}: {why_not}")
-    if not dry_run:
-        try:
+    if not backup.expired(today):
+        raise RefusedError(f"{name} has not expired")
+    found = store.action_with_backup(name)
+    if found is None:
+        raise RefusedError(f"{name} has no unique backup record")
+    action, owner = found
+    if not (
+        owner == account.id
+        and action.region == region
+        and action.resource_id == backup.source
+        and action.fix == Fix.DELETE_VOLUME.value
+        and action.undo.get("backup") == name
+        and action.status in ("verified", "undone", "failed")
+        and not action.undo.get("backup_pruned")
+        and backup.expires
+        and action.undo.get("expires") == backup.expires.isoformat()
+    ):
+        raise RefusedError(f"{name} does not match the recorded backup")
+    try:
+        changer.verify_backup(action, account.id)
+        why_not = aws_would_allow(lambda: changer.delete_backup(name, dry_run=True))
+        if why_not is not None:
+            raise RefusedError(f"AWS would refuse to delete {name}: {why_not}")
+        if not dry_run:
+            changer.verify_backup(action, account.id)
             changer.delete_backup(name, dry_run=False)
-        except ChangeError as error:
-            raise RefusedError(str(error)) from error
+    except ChangeError as error:
+        raise RefusedError(str(error)) from error
+    return action

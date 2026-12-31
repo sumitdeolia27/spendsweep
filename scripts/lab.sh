@@ -16,6 +16,21 @@ source scripts/signin.sh
 
 readonly settings="$dir/spendsweep.toml"
 
+lab_identity() {
+  local current saved
+  current="$(aws sts get-caller-identity --query Account --output text)"
+  [[ "$current" =~ ^[0-9]{12}$ ]] || stop "invalid AWS account"
+  if [[ ! -e "$dir/identity" ]]; then
+    [[ "$1" == up && ! -e infra/lab/terraform.tfstate && ! -e "$settings" ]] ||
+      stop "missing lab identity; review existing resources manually"
+    (umask 077; set -C; printf '%s %s\n' "$current" "$(tr -d '-' </proc/sys/kernel/random/uuid)" >"$dir/identity")
+  fi
+  read -r saved TF_VAR_lab_id <"$dir/identity"
+  [[ "$current" == "$saved" && "$TF_VAR_lab_id" =~ ^[a-f0-9]{32}$ ]] ||
+    stop "wrong AWS account or invalid lab identity"
+  export TF_VAR_expected_account="$saved" TF_VAR_lab_id
+}
+
 use_lab() {
   export SPENDSWEEP_CONFIG="$settings" SPENDSWEEP_DB="$dir/lab.db"
 }
@@ -30,13 +45,14 @@ write_settings() {
   account="$(tf roles output -raw account_id)"
   scanner="$(tf roles output -raw scanner_role_arn)"
   fixer="$(tf roles output -raw fixer_role_arn)"
-  sed "s|^allowed_account_ids = .*|allowed_account_ids = [\"$account\"]\nscanner_role_arn = \"$scanner\"\nfixer_role_arn = \"$fixer\"|" \
+  sed "/^fixer_role_arn = /d; s|^allowed_account_ids = .*|allowed_account_ids = [\"$account\"]\nscanner_role_arn = \"$scanner\"\nfixer_role_arn = \"$fixer\"|" \
     spendsweep.lab.toml >"$settings"
 }
 
 case "${1:-}" in
   up)
     sign_in
+    lab_identity up
     for part in roles lab; do
       tf "$part" init -input=false >/dev/null
     done
@@ -55,17 +71,20 @@ case "${1:-}" in
     write_settings
     tf lab apply -input=false "$dir/lab.tfplan"
     rm -f "$dir/roles.tfplan" "$dir/lab.tfplan"
-    lab_py plant
+    tf lab output -json planted >"$dir/planted.json"
+    tf lab show -json | lab_py plant
     echo
     echo "Built at $(date '+%H:%M %Z'). Wait until $(date -d '+75 minutes' '+%H:%M %Z'), then: make lab-report"
     echo "Do not sign in to the idle server before that. Start-up work and SSH count as activity."
     ;;
   status)
     sign_in
+    lab_identity status
     lab_py status
     ;;
   report)
     sign_in
+    lab_identity report
     use_lab
     [[ -f "$settings" ]] || stop "no lab yet; run: bash scripts/lab.sh up"
     code=0
@@ -81,10 +100,16 @@ case "${1:-}" in
     ;;
   down)
     sign_in
-    lab_py remember
+    lab_identity down
     tf lab init -input=false >/dev/null
-    tf lab destroy -input=false -auto-approve
+    plan="$dir/destroy.tfplan"
+    tf lab plan -destroy -input=false -out="$plan"
+    tf lab show -json "$plan" | lab_py preview
+    read -r -p "Type destroy $TF_VAR_expected_account $TF_VAR_lab_id to apply this plan: " answer
+    [[ "$answer" == "destroy $TF_VAR_expected_account $TF_VAR_lab_id" ]] || stop "cancelled"
+    tf lab apply -input=false "$plan"
     lab_py clean
+    rm -f "$plan"
     echo "lab: nothing is left. The two roles stay; they are free."
     ;;
   roles-down)
@@ -96,6 +121,8 @@ case "${1:-}" in
       fi
     done
     tf roles init -input=false >/dev/null
+    [[ "$(tf roles output -raw account_id)" == "$(aws sts get-caller-identity --query Account --output text)" ]] ||
+      stop "the active account differs from the roles inventory"
     tf roles destroy
     ;;
   *)

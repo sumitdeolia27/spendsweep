@@ -393,9 +393,9 @@ class Store:
         found = self._actions("a.scan_id = ? AND a.status = 'verified'", scan.id)
         return {(a.rule_id, a.region, a.resource_id): a for a, _ in found}
 
-    def action_with_backup(self, snapshot_id: str) -> Action | None:
+    def action_with_backup(self, snapshot_id: str) -> tuple[Action, str] | None:
         found = self._actions("json_extract(a.undo_json, '$.backup') = ?", snapshot_id)
-        return found[0][0] if found else None
+        return found[0] if len(found) == 1 else None
 
     def action_regions(self, account_id: str) -> set[str]:
         """Where fixes were made, which may be outside the regions in the settings."""

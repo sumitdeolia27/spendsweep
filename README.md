@@ -110,11 +110,13 @@ Why it is built this way: [SQLite](docs/decisions/0003-sqlite.md) ·
 - Every fix is a dry run until you add `--apply` and type the full resource ID.
 - It works only in accounts you list and on resources you tagged `spendsweep-fix=allow`.
 - It reads the resource again first. If anything changed since the scan, it refuses.
-- A disk is deleted only after its backup is complete.
+- Disk deletion requires an encrypted source, a completed encrypted backup and a successful test
+  restore with the original KMS key. The temporary disk incurs storage charges.
 - `spendsweep undo` brings it back. The exception is a released Elastic IP: somebody else may
   already have it.
-- Scanning uses a role that can only read. Another role makes the changes, and AWS itself stops it
-  from touching a resource without the tag.
+- Set `scanner_role_arn` for read-only scans. For fixes, undo and pruning, set a separate
+  `fixer_role_arn` and list its account in `allowed_account_ids`. SpendSweep verifies the STS
+  identity. Apply the updated [fixer policy](infra/roles/fixer.json) before using real resources.
 - A check that could not run is shown as failed, never as "no waste".
 
 ## Use it on your own AWS account

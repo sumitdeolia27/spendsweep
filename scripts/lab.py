@@ -1,16 +1,19 @@
 """The parts of the real AWS lab that Terraform cannot do. scripts/lab.sh calls this.
 
 lab.py plant                       make a leftover snapshot, and one that an image needs
-lab.py remember                    write down the lab's disks, so their backups are known later
+lab.py preview                     verify the destroy plan against the saved inventory
 lab.py status                      list everything the lab left in AWS
 lab.py clean                       delete snapshots, backups, images and restored disks; prove it
 lab.py report PLANTED SCAN         compare a scan with what was planted; write docs/accuracy.md
 """
 
 import json
+import os
+import re
+import sqlite3
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -21,7 +24,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 ROOT = Path(__file__).resolve().parent.parent
-DISKS = ROOT / ".lab" / "disks.json"
+DIRECTORY = ROOT / ".lab"
 ACCURACY = ROOT / "docs" / "accuracy.md"
 REGION = "ap-south-1"
 ZONE = f"{REGION}a"
@@ -88,24 +91,27 @@ def snapshots(ec2: Any) -> dict[str, str]:
     return {name: snapshot for snapshot, name in _own_snapshots(ec2).items()}
 
 
-def plant(ec2: Any) -> None:
+def plant(ec2: Any, record: Callable[[str], None]) -> None:
     """Both snapshots come from a disk that is gone, so only the image makes the difference."""
     missing = [n for n in ("leftover-snapshot", "image-snapshot") if n not in snapshots(ec2)]
     if missing:
         disk = ec2.create_volume(
             AvailabilityZone=ZONE,
             Size=1,
+            Encrypted=True,
             VolumeType="gp3",
             TagSpecifications=_tagged("volume", "gone"),
         )["VolumeId"]
+        record(disk)
         ec2.get_waiter("volume_available").wait(VolumeIds=[disk])
         for name in missing:
             made = ec2.create_snapshot(VolumeId=disk, TagSpecifications=_tagged("snapshot", name))
+            record(made["SnapshotId"])
             ec2.get_waiter("snapshot_completed").wait(SnapshotIds=[made["SnapshotId"]])
         ec2.delete_volume(VolumeId=disk)
     if not ec2.describe_images(Owners=["self"], Filters=ONLY_LAB)["Images"]:
-        ec2.register_image(
-            Name="spendsweep-lab",
+        image = ec2.register_image(
+            Name="spendsweep-lab-" + LAB["spendsweep-lab-id"],
             Architecture="x86_64",
             VirtualizationType="hvm",
             RootDeviceName="/dev/xvda",
@@ -117,18 +123,65 @@ def plant(ec2: Any) -> None:
             ],
             TagSpecifications=_tagged("image", "lab-image"),
         )
+        record(image["ImageId"])
 
 
 # Looking and cleaning
 
 
-def remember(ec2: Any, known: Path = DISKS) -> set[str]:
-    """A backup names only its disk, so keep the ID of every lab disk that was ever seen."""
-    disks = set(json.loads(known.read_text(encoding="utf-8"))) if known.exists() else set()
-    disks |= {v["VolumeId"] for v in _pages(ec2, "describe_volumes", "Volumes", Filters=ONLY_LAB)}
-    known.parent.mkdir(exist_ok=True)
-    known.write_text(json.dumps(sorted(disks)), encoding="utf-8")
-    return disks
+def scope(account: str, lab_id: str, caller: str) -> None:
+    if not (
+        re.fullmatch(r"[0-9]{12}", account)
+        and account == caller
+        and re.fullmatch(r"[a-f0-9]{32}", lab_id)
+    ):
+        sys.exit("lab: invalid identity or wrong account")
+    LAB["spendsweep-lab-id"] = lab_id
+    ONLY_LAB[1:] = [{"Name": "tag:spendsweep-lab-id", "Values": [lab_id]}]
+    LAB_TAG[:] = [
+        {"Name": "key", "Values": ["spendsweep-lab-id"]},
+        {"Name": "value", "Values": [lab_id]},
+    ]
+
+
+def inventory(plan: Mapping[str, Any], *, destroy: bool) -> dict[str, str]:
+    result = {}
+    resources = (
+        plan.get("resource_changes", []) if destroy else plan["values"]["root_module"]["resources"]
+    )
+    for resource in resources:
+        if resource["mode"] != "managed":
+            continue
+        change = resource.get("change", {})
+        if destroy and change["actions"] != ["delete"]:
+            sys.exit("lab: unexpected destroy plan")
+        item = change["before"] if destroy else resource["values"]
+        tags = item.get("tags_all")
+        if tags is not None and not LAB.items() <= tags.items():
+            sys.exit("lab: foreign resource in Terraform plan")
+        result[resource["address"]] = item["id"]
+    return result
+
+
+def recorded_recovery(account: str, disks: set[str], db: Path) -> dict[str, str]:
+    """Only a recorded backup of a provisioned disk or its recorded restore."""
+    recovery: dict[str, str] = {}
+    if not db.exists():
+        return recovery
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+        rows = conn.execute(
+            "SELECT a.resource_id,a.undo_json FROM actions a JOIN scans s ON a.scan_id=s.id "
+            "WHERE s.account_id=? AND a.region=? AND a.fix=?",
+            (account, REGION, "delete_volume"),
+        )
+        for source, data in rows:
+            undo = json.loads(data)
+            if source in disks and undo.get("backup"):
+                recovery[undo["backup"]] = source
+                for key in ("restored", "trial"):
+                    if undo.get(key):
+                        recovery[undo[key]] = undo["backup"]
+    return recovery
 
 
 def _backups(ec2: Any, disks: set[str]) -> tuple[list[str], list[str]]:
@@ -140,7 +193,11 @@ def _backups(ec2: Any, disks: set[str]) -> tuple[list[str], list[str]]:
         OwnerIds=["self"],
         Filters=[{"Name": "tag-key", "Values": [BACKUP_TAG]}],
     )
-    mine = [s["SnapshotId"] for s in made if _tags(s)[BACKUP_TAG] in disks]
+    mine = [
+        s["SnapshotId"]
+        for s in made
+        if _tags(s)[BACKUP_TAG] in disks and s.get("VolumeId") == _tags(s)[BACKUP_TAG]
+    ]
     return mine, [s["SnapshotId"] for s in made if s["SnapshotId"] not in mine]
 
 
@@ -148,12 +205,20 @@ def left(ec2: Any, elb: Any, disks: set[str]) -> list[tuple[str, str]]:
     """Everything of the lab that still exists, as (kind, ID)."""
     # Tags can outlive their resource for a while, so ask these kinds directly. A security group
     # rule cannot outlive its group, and the group is in the list.
-    direct = {"instance", "natgateway", "volume", "snapshot", ENDPOINT, "security-group-rule"}
+    direct = {
+        "instance",
+        "natgateway",
+        "volume",
+        "snapshot",
+        "image",
+        ENDPOINT,
+        "security-group-rule",
+    }
     tagged = _pages(ec2, "describe_tags", "Tags", Filters=LAB_TAG)
     found = {
         (tag["ResourceType"], tag["ResourceId"])
         for tag in tagged
-        if {tag["Key"]: tag["Value"]} == LAB and tag["ResourceType"] not in direct
+        if LAB.get(tag["Key"]) == tag["Value"] and tag["ResourceType"] not in direct
     }
     found |= {
         ("instance", server["InstanceId"])
@@ -177,6 +242,10 @@ def left(ec2: Any, elb: Any, disks: set[str]) -> list[tuple[str, str]]:
             )
             if endpoint["State"] != "delete-complete"
         }
+    found |= {
+        ("image", image["ImageId"])
+        for image in _pages(ec2, "describe_images", "Images", Owners=["self"], Filters=ONLY_LAB)
+    }
     disks_left = _pages(ec2, "describe_volumes", "Volumes", Filters=ONLY_LAB)
     found |= {("volume", disk["VolumeId"]) for disk in disks_left}
     found |= {("snapshot", snapshot) for snapshot in _own_snapshots(ec2)}
@@ -189,16 +258,52 @@ def left(ec2: Any, elb: Any, disks: set[str]) -> list[tuple[str, str]]:
     return sorted(found)
 
 
-def clean(ec2: Any, elb: Any, disks: set[str], seconds: int = PROOF_SECONDS) -> None:
-    """After `terraform destroy`: what Terraform did not make."""
-    for image in ec2.describe_images(Owners=["self"], Filters=ONLY_LAB)["Images"]:
-        ec2.deregister_image(ImageId=image["ImageId"])
+def clean(
+    ec2: Any,
+    elb: Any,
+    disks: set[str],
+    known: set[str],
+    recovery: dict[str, str],
+    account: str,
+    confirm: Callable[[str], str],
+    seconds: int = PROOF_SECONDS,
+) -> None:
+    """Only exact provisioned IDs and recorded recovery resources can be deleted."""
+    images = {
+        i["ImageId"] for i in ec2.describe_images(Owners=["self"], Filters=ONLY_LAB)["Images"]
+    }
     backups, others = _backups(ec2, disks)
-    for snapshot in [*_own_snapshots(ec2), *backups]:
+    snapshots_to_remove = set(_own_snapshots(ec2))
+    volumes = {
+        v["VolumeId"]: v for v in _pages(ec2, "describe_volumes", "Volumes", Filters=ONLY_LAB)
+    }
+    if (images | snapshots_to_remove) - known:
+        sys.exit("lab: unrecorded image or snapshot")
+    for snapshot in backups:
+        live = ec2.describe_snapshots(SnapshotIds=[snapshot])["Snapshots"][0]
+        if (
+            live.get("OwnerId") != account
+            or live.get("VolumeId") != recovery.get(snapshot)
+            or _tags(live).get(BACKUP_TAG) != recovery.get(snapshot)
+        ):
+            sys.exit("lab: unrecorded backup")
+    for name, disk in volumes.items():
+        if disk["State"] != "available" or (
+            name not in known and (name not in recovery or recovery[name] != disk.get("SnapshotId"))
+        ):
+            sys.exit("lab: busy or unrecorded volume")
+    targets = sorted(images | snapshots_to_remove | set(backups) | volumes.keys())
+    if targets:
+        print("Remaining lab resources:", *targets)
+        phrase = f"clean {account} {LAB['spendsweep-lab-id']} {len(targets)}"
+        if confirm(f"Type {phrase} to delete these resources: ") != phrase:
+            sys.exit("lab: cancelled")
+    for image in images:
+        ec2.deregister_image(ImageId=image)
+    for snapshot in [*snapshots_to_remove, *backups]:
         ec2.delete_snapshot(SnapshotId=snapshot)
-    for disk in _pages(ec2, "describe_volumes", "Volumes", Filters=ONLY_LAB):
-        if disk["State"] == "available":  # a restored disk
-            ec2.delete_volume(VolumeId=disk["VolumeId"])
+    for name in volumes:
+        ec2.delete_volume(VolumeId=name)
     if others:
         print(f"Not from this lab, so left alone: {', '.join(others)}")
 
@@ -272,25 +377,54 @@ def report(planted: Mapping[str, str], scan: Mapping[str, Any]) -> tuple[str, bo
 
 def main() -> None:
     match sys.argv[1:]:
-        case ["plant" | "remember" | "status" | "clean" | "report" as command, *files]:
+        case ["plant" | "preview" | "status" | "clean" | "report" as command, *files]:
             pass
         case _:
             sys.exit(__doc__)
+    account, lab_id = (DIRECTORY / "identity").read_text().split()
+    scope(account, lab_id, boto3.client("sts", region_name=REGION).get_caller_identity()["Account"])
+    # Terraform variable names are case-sensitive.
+    expected = os.environ.get("TF_VAR_expected_account")  # noqa: SIM112
+    identifier = os.environ.get("TF_VAR_lab_id")  # noqa: SIM112
+    if account != expected or lab_id != identifier:
+        sys.exit("lab: identity changed")
+    manifest = DIRECTORY / f"{account}-{lab_id}.json"
+    saved = (
+        json.loads(manifest.read_text()) if manifest.exists() else {"terraform": {}, "script": []}
+    )
+
+    def persist() -> None:
+        temporary = manifest.with_suffix(".tmp")
+        temporary.write_text(json.dumps(saved))
+        temporary.replace(manifest)
+
+    def record(name: str) -> None:
+        saved["script"].append(name)
+        persist()
+
     ec2 = boto3.client("ec2", region_name=REGION)
     elb = boto3.client("elbv2", region_name=REGION)
+    disks = {v for v in saved["terraform"].values() if v.startswith("vol-")}
     if command == "plant":
-        plant(ec2)
-        remember(ec2)
-    elif command == "remember":
-        remember(ec2)
+        saved["terraform"].update(inventory(json.load(sys.stdin), destroy=False))
+        persist()
+        plant(ec2, record)
+    elif command == "preview":
+        planned = inventory(json.load(sys.stdin), destroy=True)
+        if not manifest.exists() or not planned.items() <= saved["terraform"].items():
+            sys.exit("lab: missing or mismatched provisioning inventory")
+        for address, resource in sorted(planned.items()):
+            print(address, resource)
     elif command == "status":
-        for kind, name in left(ec2, elb, remember(ec2)):
+        for kind, name in left(ec2, elb, disks):
             print(f"{kind:<24} {name}")
     elif command == "clean":
-        clean(ec2, elb, remember(ec2))
+        if not manifest.exists():
+            sys.exit("lab: missing provisioning inventory")
+        recovery = recorded_recovery(account, disks, DIRECTORY / "lab.db")
+        clean(ec2, elb, disks, set(saved["script"]), recovery, account, input)
     else:
         planted, scan = (json.loads(Path(name).read_text(encoding="utf-8")) for name in files)
-        remember(ec2)
         text, right = report({**planted, **snapshots(ec2)}, scan)
         ACCURACY.write_text(text, encoding="utf-8")
         print(f"\n{text.splitlines()[2]}\nWritten to docs/accuracy.md")

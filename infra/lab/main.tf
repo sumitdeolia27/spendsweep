@@ -17,15 +17,28 @@ variable "enable_costly" {
   default     = false
 }
 
+variable "lab_id" {
+  type = string
+  validation {
+    condition     = can(regex("^[0-9a-f]{32}$", var.lab_id))
+    error_message = "Use the saved lab identifier."
+  }
+}
+
+variable "expected_account" {
+  type = string
+}
+
 locals {
   region = "ap-south-1"
   zone   = "ap-south-1a"
-  lab    = { project = "spendsweep-lab" }
+  lab    = { project = "spendsweep-lab", spendsweep-lab-id = var.lab_id }
   fix_ok = { spendsweep-fix = "allow" }
 }
 
 provider "aws" {
-  region = local.region
+  region              = local.region
+  allowed_account_ids = [var.expected_account]
   default_tags {
     tags = local.lab
   }
@@ -153,6 +166,7 @@ resource "aws_instance" "server" {
   }
 
   root_block_device {
+    encrypted   = true
     volume_type = "gp3"
     volume_size = 8
     tags        = merge(local.lab, { Name = "${each.key}-root" })
@@ -169,6 +183,7 @@ resource "aws_ec2_instance_state" "stopped" {
 # Disks
 
 resource "aws_ebs_volume" "unattached" {
+  encrypted         = true
   availability_zone = local.zone
   type              = "gp3"
   size              = 8
@@ -176,6 +191,7 @@ resource "aws_ebs_volume" "unattached" {
 }
 
 resource "aws_ebs_volume" "ignored" {
+  encrypted         = true
   availability_zone = local.zone
   type              = "gp3"
   size              = 1
@@ -183,6 +199,7 @@ resource "aws_ebs_volume" "ignored" {
 }
 
 resource "aws_ebs_volume" "old_type" {
+  encrypted         = true
   availability_zone = local.zone
   type              = "gp2"
   size              = 10

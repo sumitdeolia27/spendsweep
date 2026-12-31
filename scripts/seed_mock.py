@@ -40,6 +40,7 @@ def _disk(ec2: Any, name: str, size: int, kind: str, tags: dict[str, str]) -> st
     volume_id: str = ec2.create_volume(
         AvailabilityZone=ZONE,
         Size=size,
+        Encrypted=True,
         VolumeType=kind,
         TagSpecifications=_tagged("volume", name, tags),
     )["VolumeId"]
