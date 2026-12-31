@@ -1,7 +1,11 @@
 """The lab's own code, on the mock. The Terraform files need Terraform and are checked by it."""
 
+import io
 import json
+import os
 import runpy
+import shutil
+import subprocess
 from collections import defaultdict
 from collections.abc import Iterator
 from pathlib import Path
@@ -211,3 +215,197 @@ def test_lab_rejects_other_account_or_lab() -> None:
     }
     with pytest.raises(SystemExit, match="foreign"):
         LAB["inventory"]({"resource_changes": [resource]}, destroy=True)
+
+
+def test_clean_waits_for_a_disk_that_aws_is_still_deleting(clients: tuple[Any, Any]) -> None:
+    ec2, elb = clients
+    disk = _disk(ec2, LAB["LAB"])
+
+    class Deleting:
+        """AWS lists the first disk of a deleted server for a moment."""
+
+        looks = 0
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(ec2, name)
+
+        def delete_volume(self, **_: Any) -> None:
+            pytest.fail("it is already on its way out")
+
+        def get_paginator(self, name: str) -> Any:
+            if name != "describe_volumes":
+                return ec2.get_paginator(name)
+            self.looks += 1
+            found = [{"VolumeId": disk, "State": "deleting"}] if self.looks == 1 else []
+            return SimpleNamespace(paginate=lambda **_: [{"Volumes": found}])
+
+    LAB["clean"](Deleting(), elb, set(), set(), {}, ACCOUNT, input, 0)
+
+
+# The commands, as lab.sh calls them
+
+
+class Command:
+    def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.folder, self.patch = folder, monkeypatch
+        (folder / "identity").write_text(f"{ACCOUNT} {IDENTIFIER}\n", encoding="utf-8")
+        monkeypatch.setitem(LAB["main"].__globals__, "DIRECTORY", folder)
+        monkeypatch.setenv("TF_VAR_expected_account", ACCOUNT)
+        monkeypatch.setenv("TF_VAR_lab_id", IDENTIFIER)
+        self.manifest = folder / f"{ACCOUNT}-{IDENTIFIER}.json"
+
+    def run(self, name: str, document: Any = None) -> None:
+        self.patch.setattr("sys.argv", ["lab.py", name])
+        self.patch.setattr("sys.stdin", io.StringIO(json.dumps(document)))
+        LAB["main"]()
+
+
+@pytest.fixture
+def command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clients: tuple[Any, Any]) -> Command:
+    return Command(tmp_path, monkeypatch)
+
+
+def _built(volume: str, lab_id: str = IDENTIFIER) -> dict[str, Any]:
+    values = {"id": volume, "tags_all": {**LAB["LAB"], "spendsweep-lab-id": lab_id}}
+    disk = {"mode": "managed", "address": "aws_ebs_volume.unattached", "values": values}
+    return {"values": {"root_module": {"resources": [disk]}}}
+
+
+def _destroy(volume: str) -> dict[str, Any]:
+    (disk,) = _built(volume)["values"]["root_module"]["resources"]
+    change = {"actions": ["delete"], "before": disk["values"]}
+    return {"resource_changes": [{**disk, "change": change}]}
+
+
+def test_half_built_lab_is_recorded_and_can_be_deleted(command: Command) -> None:
+    with pytest.raises(SystemExit, match="missing or mismatched"):
+        command.run("preview", _destroy("vol-1"))
+    with pytest.raises(SystemExit, match="missing provisioning inventory"):
+        command.run("clean")
+    command.run("record", _built("vol-1"))
+    command.run("preview", _destroy("vol-1"))
+    with pytest.raises(SystemExit, match="mismatched"):
+        command.run("preview", _destroy("vol-other"))
+    command.run("clean")
+
+
+def test_foreign_resources_are_never_recorded(command: Command) -> None:
+    with pytest.raises(SystemExit, match="foreign"):
+        command.run("record", _built("vol-1", lab_id="b" * 32))
+    assert not command.manifest.exists()
+
+
+def test_a_build_that_made_nothing_leaves_an_empty_inventory(command: Command) -> None:
+    command.run("record", {"format_version": "1.0"})
+    assert json.loads(command.manifest.read_text(encoding="utf-8"))["terraform"] == {}
+    command.run("clean")
+    with pytest.raises(SystemExit, match="missing provisioning"):
+        command.run("plant")
+
+
+# scripts/lab.sh, with `aws`, `terraform` and `uv` replaced by programs that write down their calls
+
+TERRAFORM = """
+echo "terraform $*" >>"$CALLS"
+case "$*" in
+  *"infra/lab apply"*) exit "${APPLY_CODE:-0}" ;;
+  *"show -json"*) echo '{}' ;;
+  *"output -raw account_id"*) echo 123456789012 ;;
+  *"output -raw"*) echo arn:aws:iam::123456789012:role/x ;;
+esac
+"""
+
+
+@pytest.fixture
+def shell(tmp_path: Path) -> Any:
+    for name in ("lab.sh", "signin.sh"):
+        (tmp_path / "scripts").mkdir(exist_ok=True)
+        shutil.copy(ROOT / "scripts" / name, tmp_path / "scripts" / name)
+    shutil.copy(ROOT / "spendsweep.lab.toml", tmp_path)
+    (tmp_path / "infra" / "lab").mkdir(parents=True)
+    (tmp_path / "bin").mkdir()
+    calls = tmp_path / "calls"
+    aws = 'if [[ "$*" == *Account* ]]; then echo 123456789012; else echo arn:aws:iam::1:user/x; fi'
+    uv = 'echo "uv $*" >>"$CALLS"; case "$*" in *record | *preview) cat >/dev/null ;; esac'
+    programs = {"aws": aws, "terraform": TERRAFORM, "uv": uv}
+    for name, code in programs.items():
+        (tmp_path / "bin" / name).write_text(f"#!/usr/bin/env bash\n{code}\n", encoding="utf-8")
+        (tmp_path / "bin" / name).chmod(0o755)
+
+    def run(command: str, typed: str = "", **more: str) -> tuple[int, str, list[str]]:
+        calls.write_text("", encoding="utf-8")
+        path = f"{tmp_path / 'bin'}:{os.environ['PATH']}"
+        done = subprocess.run(  # noqa: S603 - our own script
+            ["/usr/bin/env", "bash", str(tmp_path / "scripts" / "lab.sh"), command],
+            env={**os.environ, "PATH": path, "CALLS": str(calls), **more},
+            input=typed,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.returncode, done.stdout + done.stderr, calls.read_text().splitlines()
+
+    return run
+
+
+def _where(calls: list[str], part: str) -> int:
+    return next(i for i, call in enumerate(calls) if part in call)
+
+
+def test_lab_up_changes_nothing_without_a_yes(shell: Any) -> None:
+    code, text, calls = shell("up", "no\n")
+    assert (code, "nothing was built" in text) == (1, True)
+    assert not [call for call in calls if " apply " in call or call.startswith("uv")]
+
+
+@pytest.mark.parametrize("failed", ["0", "1"])
+def test_lab_up_records_before_anything_else(shell: Any, failed: str) -> None:
+    code, text, calls = shell("up", "yes\n", APPLY_CODE=failed)
+    assert _where(calls, "infra/lab apply") < _where(calls, "lab.py record")
+    planted = [call for call in calls if "lab.py plant" in call]
+    if failed == "1":
+        assert (code, planted, "what it built costs money" in text) == (1, [], True)
+    else:
+        assert (code, len(planted)) == (0, 1), text
+
+
+def test_lab_down_applies_only_the_plan_that_was_confirmed(shell: Any, tmp_path: Path) -> None:
+    shell("up", "yes\n")
+    code, text, calls = shell("down", "yes\n")
+    assert (code, "cancelled" in text) == (1, True)
+    assert not [call for call in calls if " apply " in call or "lab.py clean" in call]
+    account, lab_id = (tmp_path / ".lab" / "identity").read_text(encoding="utf-8").split()
+    code, text, calls = shell("down", f"destroy {account} {lab_id}\n")
+    assert code == 0, text
+    assert _where(calls, "lab.py preview") < _where(calls, "apply -input=false")
+    assert "destroy.tfplan" in calls[_where(calls, "apply -input=false")]
+    assert not [call for call in calls if "auto-approve" in call]
+
+
+@pytest.mark.parametrize(
+    ("state", "settings", "allowed"),
+    [
+        (None, False, True),
+        ('{"resources": []}', True, True),  # the older lab was deleted
+        ('{"resources": [{}]}', True, False),  # it still exists
+        ("not JSON", True, False),
+        (None, True, False),  # its state was lost
+    ],
+)
+def test_lab_up_beside_an_older_lab(
+    shell: Any, tmp_path: Path, state: str | None, settings: bool, allowed: bool
+) -> None:
+    (tmp_path / ".lab").mkdir()
+    if state is not None:
+        (tmp_path / "infra" / "lab" / "terraform.tfstate").write_text(state, encoding="utf-8")
+    if settings:
+        (tmp_path / ".lab" / "spendsweep.toml").write_text("", encoding="utf-8")
+    _, text, _ = shell("up", "no\n")
+    assert ("nothing was built" in text) is allowed
+    assert ("missing lab identity" in text) is not allowed
+    assert (tmp_path / ".lab" / "identity").exists() is allowed
+
+
+def test_lab_down_without_an_identity_stops(shell: Any) -> None:
+    code, text, calls = shell("down", "yes\n")
+    assert (code, "missing lab identity" in text, calls) == (1, True, [])

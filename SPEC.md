@@ -319,11 +319,13 @@ The first guard that fails stops the fix, and the reason is written to `actions`
 
 Then make the change, read the resource again, and record `verified` or `failed`. If the program stopped halfway last time, the next run finishes or reports that action before it starts a new one.
 
+A temporary disk that may still exist is always named, because it costs money. While a disk made from an earlier backup of the same resource exists, a new disk delete is refused at guard 7, so that tries do not pile up. An undo never makes a second disk while the one it made is `available` or `in-use`.
+
 ### 7.2 Backup and undo
 
 | Fix | Backup | Undo | Limits |
 |---|---|---|---|
-| Delete disk | Tagged snapshot | New disk from the snapshot: same zone, type, size, IOPS, throughput and tags, all saved in `undo_json` before the delete | New volume ID. The backup costs money until it is pruned. Require encryption, a known KMS key and a verified temporary restore before deleting the source. |
+| Delete disk | Tagged snapshot | New disk from the snapshot: same zone, type, size, IOPS, throughput and tags, all saved in `undo_json` before the delete | New volume ID. The backup costs money until it is pruned. Require encryption, a known KMS key and a verified temporary restore before deleting the source. The restore proves the size, zone, type, key and encryption, not the files. |
 | gp2 → gp3 | Not needed | Change back to gp2 | At most 4 changes per disk in 24 hours, one at a time. It is done when AWS shows `optimizing` or `completed`. |
 | Stop server | Not needed | Start it | An automatic public IP will be different. Never offered when the type has instance store, because a stop erases it. |
 | Release Elastic IP | The address is written down | **Not guaranteed** | `aws ec2 allocate-address --domain vpc --address <ip>` works only if nobody else has taken it |
@@ -448,6 +450,7 @@ spendsweep/
 ├── docs/               decisions/, runbook.md, accuracy.md, queries.sql
 ├── examples/terraform/ what the plan check looks at on GitHub
 ├── action.yml          the plan check as a GitHub Action
+├── hatch_build.py      no package without the dashboard's script
 └── .github/workflows/
 ```
 
@@ -531,7 +534,7 @@ The cluster scans the mock. To try real AWS for one evening after Phase 6, pass 
 **Build**
 - `infra/roles`: the scanner and fixer roles from Appendix C.
 - `infra/lab`: a small VPC and the resources below, all tagged `project=spendsweep-lab`.
-- `scripts/lab.sh up | status | down`. `up` shows the plan and the cost first. `status` lists everything with the lab tag. `down` also removes snapshots and backups, then proves nothing is left.
+- `scripts/lab.sh up | record | status | down`. `up` shows the plan and the cost first, and saves an inventory even when the build stops halfway. `record` saves it again. `down` deletes only what is in it. `status` lists everything with the lab tag. `down` also removes snapshots and backups, then proves nothing is left.
 - `make lab-report`: compares what was planted with what was found and writes `docs/accuracy.md`.
 
 | Planted | Expected | Look-alike | Must stay quiet because |
@@ -686,7 +689,7 @@ Later, in any order:
 - On a saved plan that Terraform itself wrote, it finds the planted gp2 disks and untagged resources, not the look-alikes, and the cost change is exact.
 - An unfinished plan, a binary plan file and a file that is not a plan each exit 2 and say what to do.
 - With `--fail-over`, one unknown price gives exit 3, and `--allow-unpriced` lets it pass.
-- GitHub runs the action on `examples/terraform` twice: the careful version passes and the wasteful one fails.
+- GitHub runs the action on `examples/terraform` twice: the careful version passes and the wasteful one fails. `scripts/plan-test.sh` proves that it fails with exit code 1 and the expected PLAN-001 and PLAN-002 lines, not because of a crash.
 
 ---
 

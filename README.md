@@ -32,7 +32,31 @@ plants waste in the mock, scans it, and ends like this:
 8 problems, up to $72.84 a month. 8 of 8 checks ran. Prices: built-in list, December 2026.
 ```
 
+The $72.84 is an estimate at list prices for planted waste in a mock. Nobody saved that money.
+
 `make dashboard` shows the same in the browser, at http://127.0.0.1:8787.
+
+## A demo in three minutes
+
+`make demo` first. It lists eight planted problems. Two things are missing from the list on purpose:
+
+- the 200 GB gp2 disk, because a gp3 disk of the same speed is not cheaper
+- a NAT gateway without metrics. It "could not be judged", which is not the same as "no waste"
+
+Then fix one disk and bring it back. `make mock-up` prints the ID of the disk called `unattached`,
+and some `export` lines to paste:
+
+```bash
+make mock-up
+uv run spendsweep scan
+uv run spendsweep fix vol-...               # only shows the plan
+uv run spendsweep fix vol-... --apply       # asks for the ID: backup, test restore, then delete
+uv run spendsweep undo ACTION_ID --apply    # a new disk from the backup, with a new ID
+make mock-down
+```
+
+On the mock this takes seconds. On real AWS a backup takes minutes. Close that terminal afterwards:
+the `export` lines keep pointing at the mock.
 
 ## What it finds
 
@@ -73,7 +97,8 @@ create    aws_eip.web               +3.65
 ## How accurate it is
 
 A Terraform lab planted waste, and things that only look like waste, in a real AWS account in
-Mumbai. SpendSweep found **6 of 6** planted problems and flagged **0 of 5** look-alikes.
+Mumbai, on 29 December 2026. SpendSweep found **6 of 6** planted problems and flagged **0 of 5**
+look-alikes. It is a small sample, with ages and waiting times shortened for the lab.
 
 | Planted | Expected a month | Found |
 |---|---|---|
@@ -85,7 +110,9 @@ Mumbai. SpendSweep found **6 of 6** planted problems and flagged **0 of 5** look
 | Elastic IP, not attached | $3.65 | $3.65 |
 
 [The full table](docs/accuracy.md) has the look-alikes too. The NAT gateway and load balancer checks
-were tested on the mock only, because those two cost more to plant.
+were tested on the mock only, because those two cost more to plant. The test restore before a disk
+is deleted is newer than that lab. A short second lab on 31 December 2026 tried it on real AWS: one
+encrypted 8 GB disk was backed up, restored for a test, deleted, and brought back with `undo`.
 
 ## How it works
 
@@ -112,11 +139,13 @@ Why it is built this way: [SQLite](docs/decisions/0003-sqlite.md) ·
 - It reads the resource again first. If anything changed since the scan, it refuses.
 - Disk deletion requires an encrypted source, a completed encrypted backup and a successful test
   restore with the original KMS key. The temporary disk incurs storage charges.
+- The test restore proves that AWS can make an encrypted disk of the same size from the backup with
+  the same key. It does not read the files on it.
+- If any step of that fails, the original disk stays, and the message names what is left in AWS.
 - `spendsweep undo` brings it back. The exception is a released Elastic IP: somebody else may
   already have it.
-- Set `scanner_role_arn` for read-only scans. For fixes, undo and pruning, set a separate
-  `fixer_role_arn` and list its account in `allowed_account_ids`. SpendSweep verifies the STS
-  identity. Apply the updated [fixer policy](infra/roles/fixer.json) before using real resources.
+- Fixes use their own AWS role, never your normal sign-in. SpendSweep asks AWS who it is before it
+  changes anything, and stops if the account or the role is not the expected one.
 - A check that could not run is shown as failed, never as "no waste".
 
 ## Use it on your own AWS account
@@ -124,8 +153,17 @@ Why it is built this way: [SQLite](docs/decisions/0003-sqlite.md) ·
 Install the AWS command with `bash scripts/install-aws.sh`. Then `aws login` and
 `uv run spendsweep scan`. A scan only reads.
 
-It looks at Mumbai (`ap-south-1`). For another region add `--region`, or make a `spendsweep.toml`;
-[SPEC.md](SPEC.md#8-commands-and-settings) lists every setting, and the account list that fixes need.
+It looks at Mumbai (`ap-south-1`). For another region add `--region`, or change `spendsweep.toml`.
+[SPEC.md](SPEC.md#8-commands-and-settings) lists every setting.
+
+Fixes need more, on purpose:
+
+1. Two roles from [`infra/roles`](infra/roles/main.tf), one that reads and one that fixes. They are
+   free. `make lab-up` and `make nightly-on` create or update them, after they show the plan and ask.
+   If you made them with an older version, update them before you fix anything.
+2. In `spendsweep.toml`: your account in `allowed_account_ids`, and the two roles in
+   `scanner_role_arn` and `fixer_role_arn`.
+3. The tag `spendsweep-fix=allow` on each resource that may be changed.
 
 - [A scan every night on GitHub, with an email or Slack message](docs/nightly.md), without a stored
   AWS key
@@ -137,6 +175,9 @@ It looks at Mumbai (`ap-south-1`). For another region add `--region`, or make a 
 - Suggest smaller servers or discount plans.
 - Fix anything without a person.
 - See your real bill. It uses list prices, before tax, credits and discounts.
+- Delete unencrypted disks, or, without an extra permission,
+  [disks with your own KMS key](docs/runbook.md#preparing-for-fixes).
+- Protect the dashboard with a password. Only your own computer can open it.
 
 AWS has its own tool for this, Compute Optimizer. It is good, and it can also back up and delete
 unattached disks. Its list of idle resources has no Elastic IPs, old snapshots or empty load
@@ -164,6 +205,7 @@ It runs as user 10001 and writes only to `/data`, where the database lives.
 ## Working on it
 
 `make check` runs everything that must pass, without the network, and `make help` lists the other
-commands. GitHub runs the same checks on every push, scans the image for known security holes, and
+commands. `make wheel-test` builds the Python package, installs it in an empty folder and opens its
+dashboard. GitHub runs the same checks on every push, scans the image for known security holes, and
 tests it in a fresh cluster. A version tag also publishes the image to the GitHub Container
 Registry, with a list of everything inside it.

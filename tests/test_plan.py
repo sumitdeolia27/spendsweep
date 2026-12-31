@@ -1,6 +1,9 @@
 """The Terraform plan check. Terraform itself wrote the plans in tests/plans/."""
 
 import json
+import os
+import subprocess
+import sys
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -310,3 +313,76 @@ def test_other_values_of_the_plan_are_never_shown() -> None:
     text = as_table(_review(plan))
     assert "hunter2" not in text
     assert "\n::error" not in text
+
+
+def test_a_plan_that_leaves_something_out_says_so() -> None:
+    plan = {**_plan("aws_ebs_volume", _disk(type="gp3")), "complete": False}
+    text = as_table(_review(plan))
+    assert "Terraform left something out of this plan" in text
+    assert _run(str(CREATE)).output.count("left something out") == 0
+
+
+# scripts/plan-test.sh, which CI trusts. It must not take a crash for a refusal.
+
+ROOT = Path(__file__).parent.parent
+CAREFUL, WASTEFUL = PLANS / "example-careful.json", PLANS / "example-wasteful.json"
+REAL = 'while [[ "$1" != spendsweep ]]; do shift; done; shift; exec "$SPENDSWEEP" "$@"'
+
+
+def _plan_test(tmp_path: Path, careful: Path, wasteful: Path, uv: str = REAL) -> tuple[int, str]:
+    """Runs it with `uv` replaced, so that it needs no network."""
+    fake = tmp_path / "bin" / "uv"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/usr/bin/env bash\n{uv}\n", encoding="utf-8")
+    fake.chmod(0o755)
+    program = Path(sys.executable).parent / "spendsweep"
+    done = subprocess.run(  # noqa: S603 - our own script
+        ["/usr/bin/env", "bash", str(ROOT / "scripts/plan-test.sh"), str(careful), str(wasteful)],
+        env={
+            **os.environ,
+            "PATH": f"{fake.parent}:{os.environ['PATH']}",
+            "SPENDSWEEP": str(program),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_the_example_plans_give_the_promised_answers(tmp_path: Path) -> None:
+    assert _plan_test(tmp_path, CAREFUL, WASTEFUL) == (0, "plan-test: OK\n")
+
+
+@pytest.mark.parametrize(
+    ("content", "code"),
+    [(b"{", 2), (b'{"format_version": "1.2", "planned_values": {}, "errored": true}', 2)],
+)
+def test_a_broken_plan_is_no_proof(tmp_path: Path, content: bytes, code: int) -> None:
+    broken = tmp_path / "broken.json"
+    broken.write_bytes(content)
+    result = _plan_test(tmp_path, CAREFUL, broken)
+    assert (result[0], f"gave exit code {code}, not 1" in result[1]) == (1, True)
+
+
+def test_a_crash_is_no_proof(tmp_path: Path) -> None:
+    """Python also ends with 1 after a crash, so the exit code alone proves nothing."""
+    crash = 'if [[ "$*" == *wasteful* ]]; then echo Traceback; exit 1; fi; ' + REAL
+    code, text = _plan_test(tmp_path, CAREFUL, WASTEFUL, crash)
+    assert (code, "no line starts with '5 problems" in text) == (1, True)
+
+
+def test_a_refusal_for_the_cost_alone_is_no_proof(tmp_path: Path) -> None:
+    plan = json.loads(CAREFUL.read_text(encoding="utf-8"))
+    for resource in plan["resource_changes"]:
+        if resource["type"] == "aws_instance":
+            resource["change"]["after"]["instance_type"] = "m5.xlarge"
+    costly = tmp_path / "costly.json"
+    costly.write_text(json.dumps(plan), encoding="utf-8")
+    assert _run(str(costly), "--fail-over", "50").exit_code == 1
+    assert "no line starts with" in _plan_test(tmp_path, CAREFUL, costly)[1]
+
+
+def test_a_missing_setup_is_no_proof(tmp_path: Path) -> None:
+    code, text = _plan_test(tmp_path, CAREFUL, WASTEFUL, "echo no uv >&2; exit 127")
+    assert (code, "gave exit code 127, not 0" in text) == (1, True)

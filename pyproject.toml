@@ -18,6 +18,8 @@ build-backend = "hatchling.build"
 [tool.hatch.build]
 artifacts = ["src/spendsweep/web/static/app.js"]  # built, so Git ignores it, but it must ship
 
+[tool.hatch.build.hooks.custom]  # hatch_build.py: no package without that file
+
 [tool.uv]
 link-mode = "copy"  # the uv cache is on another drive, so hard links cannot work
 

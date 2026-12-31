@@ -7,6 +7,13 @@
 - The same check as a GitHub Action, for a red or green mark on a pull request.
 - The built-in prices now include every Linux server type in Mumbai. A scan uses them too when the
   AWS price list cannot be reached.
+- Deleting a disk needs encryption, an encrypted backup and a successful test restore. Fixes, undo and
+  pruning need their own `fixer_role_arn`, and check who AWS says they are.
+- A temporary disk that a stopped or failed fix left behind is named, and no second one is made. Undo
+  makes no second disk beside one that is already in use.
+- The Fixes page of the dashboard also opens after a refused undo.
+- The lab can be deleted after a build that stopped halfway.
+- A package without the dashboard's script can no longer be built.
 
 ## 1.0.0, 30 December 2026
 

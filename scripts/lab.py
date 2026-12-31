@@ -1,5 +1,6 @@
 """The parts of the real AWS lab that Terraform cannot do. scripts/lab.sh calls this.
 
+lab.py record                      save what Terraform built, also after it stopped halfway
 lab.py plant                       make a leftover snapshot, and one that an image needs
 lab.py preview                     verify the destroy plan against the saved inventory
 lab.py status                      list everything the lab left in AWS
@@ -146,9 +147,8 @@ def scope(account: str, lab_id: str, caller: str) -> None:
 
 def inventory(plan: Mapping[str, Any], *, destroy: bool) -> dict[str, str]:
     result = {}
-    resources = (
-        plan.get("resource_changes", []) if destroy else plan["values"]["root_module"]["resources"]
-    )
+    built = plan.get("values", {}).get("root_module", {})  # missing when nothing was built
+    resources = plan.get("resource_changes", []) if destroy else built.get("resources", [])
     for resource in resources:
         if resource["mode"] != "managed":
             continue
@@ -287,6 +287,8 @@ def clean(
             or _tags(live).get(BACKUP_TAG) != recovery.get(snapshot)
         ):
             sys.exit("lab: unrecorded backup")
+    # The first disk of a deleted server can still be listed for a moment. `left` waits for it.
+    volumes = {name: disk for name, disk in volumes.items() if disk["State"] != "deleting"}
     for name, disk in volumes.items():
         if disk["State"] != "available" or (
             name not in known and (name not in recovery or recovery[name] != disk.get("SnapshotId"))
@@ -377,7 +379,7 @@ def report(planted: Mapping[str, str], scan: Mapping[str, Any]) -> tuple[str, bo
 
 def main() -> None:
     match sys.argv[1:]:
-        case ["plant" | "preview" | "status" | "clean" | "report" as command, *files]:
+        case ["record" | "plant" | "preview" | "status" | "clean" | "report" as command, *files]:
             pass
         case _:
             sys.exit(__doc__)
@@ -405,9 +407,15 @@ def main() -> None:
     ec2 = boto3.client("ec2", region_name=REGION)
     elb = boto3.client("elbv2", region_name=REGION)
     disks = {v for v in saved["terraform"].values() if v.startswith("vol-")}
-    if command == "plant":
-        saved["terraform"].update(inventory(json.load(sys.stdin), destroy=False))
+    if command == "record":
+        found = inventory(json.load(sys.stdin), destroy=False)
+        saved["terraform"].update(found)
         persist()
+        for address, resource in sorted(found.items()):
+            print(address, resource)
+    elif command == "plant":
+        if not saved["terraform"]:
+            sys.exit("lab: missing provisioning inventory")
         plant(ec2, record)
     elif command == "preview":
         planned = inventory(json.load(sys.stdin), destroy=True)

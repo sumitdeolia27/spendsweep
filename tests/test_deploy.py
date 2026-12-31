@@ -77,3 +77,9 @@ def test_documents_match_the_project() -> None:
 def test_the_version_is_in_the_changelog() -> None:
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert re.findall(r"^## (\S+),", changelog, re.MULTILINE)[0] == __version__
+
+
+def test_ci_proves_why_the_wasteful_plan_is_refused() -> None:
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "bash scripts/plan-test.sh" in text
+    assert "make wheel-test" in text

@@ -143,6 +143,11 @@ class Undoer:
     def _check_restore(self, action: Action) -> str:
         undo = action.undo
         backup = undo["backup"]
+        if not undo.get("encrypted") or not undo.get("expires"):
+            raise RefusedError(
+                f"an older version made the backup {backup}, so it cannot be verified. Restore it "
+                "by hand: docs/runbook.md, 'Backups from an older version'"
+            )
         self._changer.verify_backup(action, self._account.id)
         self._aws_agrees(lambda: self._changer.restore_volume(action.id, undo, dry_run=True))
         return (
@@ -192,15 +197,22 @@ class Undoer:
             )
             if done is not False:
                 return action, name, done
+            made = self._changer.volume(name)
+            if made and made["State"] in ("available", "in-use"):
+                # Somebody may use it already. Another disk would only cost more.
+                raise UnfinishedError(
+                    f"an earlier undo made {name}, but it no longer matches the record; "
+                    "look at it in AWS. No second disk was made"
+                )
             attempt += 1  # that disk failed; the old token would only return it again
         action = self._save(replace(action, undo={**action.undo, "attempt": attempt}))
-        made = self._changer.restore_volume(f"{action.id}-{attempt}", action.undo, dry_run=False)
+        new = self._changer.restore_volume(f"{action.id}-{attempt}", action.undo, dry_run=False)
         # Saved at once, so that a crash cannot lose the new ID.
-        action = self._save(replace(action, undo={**action.undo, "restored": made}))
+        action = self._save(replace(action, undo={**action.undo, "restored": new}))
         return (
             action,
-            made,
-            self._changer.wait(lambda: self._changer.restored(made, action.undo, trial=False)),
+            new,
+            self._changer.wait(lambda: self._changer.restored(new, action.undo, trial=False)),
         )
 
     def _undone(self, action: Action, name: str) -> str:

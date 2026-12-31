@@ -81,6 +81,16 @@ class Changer:
         )
         return found[0] if found else None
 
+    def disks_from(self, snapshot_id: str) -> list[str]:
+        """Disks made from this snapshot that still exist."""
+        found = self._find(
+            "describe_volumes",
+            "Volumes",
+            "InvalidSnapshot.NotFound",
+            Filters=[{"Name": "snapshot-id", "Values": [snapshot_id]}],
+        )
+        return [v["VolumeId"] for v in found if v["State"] not in ("deleting", "deleted")]
+
     def undo_details(self, fix: Fix, resource_id: str, facts: Mapping[str, Any]) -> dict[str, Any]:
         """Everything an undo needs. Must be read before the change."""
         if fix is Fix.DELETE_VOLUME:

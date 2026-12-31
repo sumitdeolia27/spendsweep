@@ -397,6 +397,16 @@ class Store:
         found = self._actions("json_extract(a.undo_json, '$.backup') = ?", snapshot_id)
         return found[0] if len(found) == 1 else None
 
+    def actions_on(self, account_id: str, region: str, resource_id: str) -> list[Action]:
+        """Every attempt on one resource, the oldest first."""
+        found = self._actions(
+            "s.account_id = ? AND a.region = ? AND a.resource_id = ?",
+            account_id,
+            region,
+            resource_id,
+        )
+        return [action for action, _ in found]
+
     def action_regions(self, account_id: str) -> set[str]:
         """Where fixes were made, which may be outside the regions in the settings."""
         return {action.region for action, _ in self._actions("s.account_id = ?", account_id)}

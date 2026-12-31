@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Waste and look-alikes on REAL AWS, in your own account. It costs money until `down`.
-# Usage: ./scripts/lab.sh up | status | report | env | down | roles-down
+# Usage: ./scripts/lab.sh up | record | status | report | env | down | roles-down
 #   up       show the plan and the cost, ask, then build
+#   record   save the inventory again, if `up` was killed before it could; `down` needs it
 #   status   list everything that exists; prints nothing when all is gone
 #   report   scan, compare with what was planted, write docs/accuracy.md
 #   env      print the lines that point `spendsweep` at the lab
@@ -16,13 +17,28 @@ source scripts/signin.sh
 
 readonly settings="$dir/spendsweep.toml"
 
+# No lab yet, or an older one that Terraform has deleted. A lost state is not proof.
+nothing_built() {
+  local state=infra/lab/terraform.tfstate
+  if [[ -e "$state" ]]; then
+    [[ "$(jq '.resources | length' "$state")" == 0 ]]
+  else
+    [[ ! -e "$settings" ]]
+  fi
+}
+
 lab_identity() {
   local current saved
   current="$(aws sts get-caller-identity --query Account --output text)"
   [[ "$current" =~ ^[0-9]{12}$ ]] || stop "invalid AWS account"
   if [[ ! -e "$dir/identity" ]]; then
-    [[ "$1" == up && ! -e infra/lab/terraform.tfstate && ! -e "$settings" ]] ||
+    if [[ "$1" != up ]] || ! nothing_built; then
       stop "missing lab identity; review existing resources manually"
+    fi
+    if [[ -e "$settings" ]]; then
+      echo "An older lab was here. Terraform has nothing left of it, but look in EC2 for snapshots"
+      echo "tagged project=spendsweep-lab or spendsweep-backup-of. This script leaves them alone."
+    fi
     (umask 077; set -C; printf '%s %s\n' "$current" "$(tr -d '-' </proc/sys/kernel/random/uuid)" >"$dir/identity")
   fi
   read -r saved TF_VAR_lab_id <"$dir/identity"
@@ -66,16 +82,28 @@ case "${1:-}" in
     echo "It costs money until you run: bash scripts/lab.sh down"
     read -r -p "Build this in your real AWS account? Type yes: " answer
     [[ "$answer" == yes ]] || stop "nothing was built"
-    trap 'echo "lab: stopped halfway. Run: bash scripts/lab.sh down" >&2' ERR
     tf roles apply -input=false "$dir/roles.tfplan"
     write_settings
-    tf lab apply -input=false "$dir/lab.tfplan"
+    trap 'echo "lab: stopped halfway. Run: bash scripts/lab.sh down" >&2' ERR
+    code=0
+    tf lab apply -input=false "$dir/lab.tfplan" || code=$?
+    # Also after a failed build: `down` deletes only what is in this inventory.
+    tf lab show -json | lab_py record
+    if ((code != 0)); then
+      stop "Terraform stopped halfway, and what it built costs money. Run: bash scripts/lab.sh down"
+    fi
     rm -f "$dir/roles.tfplan" "$dir/lab.tfplan"
     tf lab output -json planted >"$dir/planted.json"
-    tf lab show -json | lab_py plant
+    lab_py plant
     echo
     echo "Built at $(date '+%H:%M %Z'). Wait until $(date -d '+75 minutes' '+%H:%M %Z'), then: make lab-report"
     echo "Do not sign in to the idle server before that. Start-up work and SSH count as activity."
+    ;;
+  record)
+    sign_in
+    lab_identity record
+    tf lab show -json | lab_py record
+    echo "lab: inventory saved. Compare it with the AWS console, then run: bash scripts/lab.sh down"
     ;;
   status)
     sign_in
@@ -126,7 +154,7 @@ case "${1:-}" in
     tf roles destroy
     ;;
   *)
-    echo "usage: $0 up | status | report | env | down | roles-down" >&2
+    echo "usage: $0 up | record | status | report | env | down | roles-down" >&2
     exit 2
     ;;
 esac

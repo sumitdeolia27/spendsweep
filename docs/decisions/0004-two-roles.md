@@ -5,8 +5,8 @@ should not have the same power.
 
 | | Scanner | Fixer |
 |---|---|---|
-| Used by | every scan, also the one on GitHub | `fix --apply`, `undo`, and their dry runs |
-| May | read | read, and change resources tagged `spendsweep-fix=allow` |
+| Used by | every scan, also the one on GitHub | `fix`, `undo` and `backups prune`, also their dry runs |
+| May | read | read, change resources tagged `spendsweep-fix=allow`, and delete its own backups |
 | Who may use it | you, and the `main` branch on GitHub | only you |
 
 Our own code also checks the tag. But code can have a bug, and then AWS still says no. We tried it
